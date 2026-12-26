@@ -19,6 +19,8 @@ import type {
 import {
   formatCompactNumber,
   formatDateShort,
+  formatIapPrice,
+  formatReleaseNotes,
   watchlistToDetail,
 } from '../utils/marketHelpers';
 import { AppIcon } from './AppIcon';
@@ -142,8 +144,10 @@ export function WatchlistTab({ data, onSelectGame }: WatchlistTabProps) {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {data.watchlist.map((game) => {
             const isExpanded = Boolean(expandedNotes[game.slug]);
-            const notesText = game.summary.releaseNotes || '';
-            const hasLongNotes = notesText.length > 140;
+            const compactNotes = formatReleaseNotes(game.summary.releaseNotes, true);
+            const fullNotes = formatReleaseNotes(game.summary.releaseNotes, false);
+            const hasLongNotes =
+              compactNotes.length > 150 || compactNotes.split('\n').length > 3;
 
             return (
               <article
@@ -240,8 +244,14 @@ export function WatchlistTab({ data, onSelectGame }: WatchlistTabProps) {
                     <div className="text-[11px] text-slate-500">
                       Updated: <strong className="text-slate-700">{formatDateShort(game.android?.currentVersionReleaseDate)}</strong>
                     </div>
-                    <div className="text-[11px] text-slate-500 truncate" title={game.android?.inAppProductPrice || 'Free'}>
-                      IAP: <span className="text-emerald-700 font-semibold">{game.android?.inAppProductPrice || 'Free'}</span>
+                    <div
+                      className="text-[11px] text-slate-500 truncate"
+                      title={game.android?.inAppProductPrice || 'Free'}
+                    >
+                      IAP:{' '}
+                      <span className="text-emerald-700 font-semibold">
+                        {formatIapPrice(game.android?.inAppProductPrice)}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -260,10 +270,11 @@ export function WatchlistTab({ data, onSelectGame }: WatchlistTabProps) {
                   </div>
                   <p
                     className={`text-xs text-slate-600 whitespace-pre-line leading-relaxed ${
-                      isExpanded ? '' : 'line-clamp-2'
+                      isExpanded ? '' : 'line-clamp-3'
                     }`}
                   >
-                    {notesText || 'No recent changelog text available.'}
+                    {(isExpanded ? fullNotes : compactNotes) ||
+                      'No recent changelog text available.'}
                   </p>
                   {hasLongNotes && (
                     <button

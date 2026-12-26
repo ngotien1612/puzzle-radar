@@ -48,6 +48,36 @@ export function formatDateShort(dateStr: string | null | undefined): string {
   });
 }
 
+export function formatIapPrice(
+  price: string | null | undefined,
+  fallback = 'Free'
+): string {
+  if (!price || !price.trim()) return fallback;
+  const cleaned = price.trim().replace(/\s+per\s+item$/i, '').trim();
+  return cleaned || fallback;
+}
+
+export function formatReleaseNotes(
+  text: string | null | undefined,
+  compact = false
+): string {
+  if (!text) return '';
+  const normalized = text.replace(/\r\n/g, '\n').trim();
+  if (!normalized) return '';
+  if (compact) {
+    return normalized
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .join('\n');
+  }
+  return normalized
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n');
+}
+
 export function getLatestWatchlistTimestamp(game: WatchlistGame): number {
   const candidates = [
     game.ios?.currentVersionReleaseDate,

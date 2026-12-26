@@ -55,6 +55,10 @@ export default function App() {
     void loadData();
   }, [loadData]);
 
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [activeTab]);
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
       {/* Sticky SaaS Header */}

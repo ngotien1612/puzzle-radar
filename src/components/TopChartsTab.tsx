@@ -26,6 +26,7 @@ import {
   findWatchlistMatch,
   formatCompactNumber,
   formatDateShort,
+  formatIapPrice,
   gpEntryToDetail,
   iosEntryToDetail,
 } from '../utils/marketHelpers';
@@ -49,6 +50,7 @@ type UnifiedChartRow = {
   userRatingCount: number | null;
   ratingDelta: number | null;
   priceDisplay: string;
+  priceTitle: string;
   priceSubtext: string | null;
   updatedDate: string | null;
   metaAdLibraryUrl: string;
@@ -82,7 +84,11 @@ export function TopChartsTab({ data, onSelectGame }: TopChartsTabProps) {
           averageUserRating: item.averageUserRating,
           userRatingCount: item.userRatingCount,
           ratingDelta: item.ratingDelta,
-          priceDisplay: wl?.android?.inAppProductPrice || item.formattedPrice || 'Free',
+          priceDisplay: formatIapPrice(
+            wl?.android?.inAppProductPrice,
+            item.formattedPrice || 'Free'
+          ),
+          priceTitle: wl?.android?.inAppProductPrice || item.formattedPrice || 'Free',
           priceSubtext: wl?.android?.inAppProductPrice ? `App: ${item.formattedPrice || 'Free'}` : null,
           updatedDate: item.currentVersionReleaseDate,
           metaAdLibraryUrl: item.metaAdLibraryUrl,
@@ -107,7 +113,11 @@ export function TopChartsTab({ data, onSelectGame }: TopChartsTabProps) {
         averageUserRating: item.averageUserRating,
         userRatingCount: item.userRatingCount,
         ratingDelta: item.ratingDelta,
-        priceDisplay: item.inAppProductPrice || item.formattedPrice || 'Free',
+        priceDisplay: formatIapPrice(
+          item.inAppProductPrice,
+          item.formattedPrice || 'Free'
+        ),
+        priceTitle: item.inAppProductPrice || item.formattedPrice || 'Free',
         priceSubtext: item.installs ? `${item.installs} installs` : null,
         updatedDate: item.currentVersionReleaseDate,
         metaAdLibraryUrl: item.metaAdLibraryUrl,
@@ -428,7 +438,10 @@ export function TopChartsTab({ data, onSelectGame }: TopChartsTabProps) {
                     </td>
 
                     <td className="py-3 px-3 whitespace-nowrap">
-                      <div className="text-xs font-semibold text-slate-800 max-w-[175px] truncate">
+                      <div
+                        className="text-xs font-semibold text-slate-800 max-w-[190px] truncate"
+                        title={row.priceTitle}
+                      >
                         {row.priceDisplay}
                       </div>
                       {row.priceSubtext && (

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Calendar,
   ExternalLink,
@@ -11,9 +11,65 @@ import {
   X,
 } from 'lucide-react';
 import type { SelectedGameDetail } from '../types/market';
-import { formatCompactNumber, formatDateShort } from '../utils/marketHelpers';
+import {
+  formatCompactNumber,
+  formatDateShort,
+  formatIapPrice,
+  formatReleaseNotes,
+} from '../utils/marketHelpers';
 import { AppIcon } from './AppIcon';
 import { RankDeltaBadge, RatingDeltaPill } from './DeltaBadge';
+
+function ScreenshotCard({
+  url,
+  alt,
+}: {
+  url: string;
+  alt: string;
+}) {
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    setFailed(false);
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      setLoaded(true);
+    } else {
+      setLoaded(false);
+    }
+  }, [url]);
+
+  if (failed) return null;
+
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="shrink-0 w-36 sm:w-40 aspect-[9/16] rounded-lg overflow-hidden relative group border border-slate-200 bg-slate-100 hover:border-indigo-400 transition-colors"
+    >
+      {!loaded && (
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-slate-200/80 animate-pulse"
+        />
+      )}
+      <img
+        ref={imgRef}
+        src={url}
+        alt={alt}
+        loading="lazy"
+        onLoad={() => setLoaded(true)}
+        onError={() => setFailed(true)}
+        className={`w-full h-full object-cover group-hover:scale-[1.02] transition-all duration-300 ${
+          loaded ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+    </a>
+  );
+}
 
 interface GameDetailDrawerProps {
   game: SelectedGameDetail | null;
@@ -148,8 +204,11 @@ export function GameDetailDrawer({ game, onClose }: GameDetailDrawerProps) {
                 <Tag className="w-3.5 h-3.5 text-emerald-600" />
                 IAP / Price
               </div>
-              <div className="text-xs font-bold text-slate-900 leading-snug">
-                {game.inAppProductPrice || game.formattedPrice || 'Free'}
+              <div
+                className="text-xs font-bold text-slate-900 leading-snug"
+                title={game.inAppProductPrice || game.formattedPrice || 'Free'}
+              >
+                {formatIapPrice(game.inAppProductPrice, game.formattedPrice || 'Free')}
               </div>
               {game.inAppProductPrice && game.formattedPrice && (
                 <div className="text-[11px] text-slate-500 mt-0.5">
@@ -208,7 +267,8 @@ export function GameDetailDrawer({ game, onClose }: GameDetailDrawerProps) {
               Latest Release Notes
             </h3>
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/70 text-xs text-slate-700 whitespace-pre-line leading-relaxed max-h-48 overflow-y-auto scrollbar-thin">
-              {game.releaseNotes || 'No public release notes available from this store endpoint.'}
+              {formatReleaseNotes(game.releaseNotes, false) ||
+                'No public release notes available from this store endpoint.'}
             </div>
           </div>
 
@@ -223,20 +283,11 @@ export function GameDetailDrawer({ game, onClose }: GameDetailDrawerProps) {
               </div>
               <div className="flex gap-3 overflow-x-auto pb-2 scrollbar-thin">
                 {game.screenshotUrls.map((url, idx) => (
-                  <a
-                    key={`${url}-${idx}`}
-                    href={url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="shrink-0 group relative rounded-xl overflow-hidden border border-slate-200 bg-slate-100 hover:border-indigo-400 transition-colors"
-                  >
-                    <img
-                      src={url}
-                      alt={`${game.name} screenshot ${idx + 1}`}
-                      loading="lazy"
-                      className="h-52 w-auto object-cover group-hover:scale-[1.02] transition-transform duration-200"
-                    />
-                  </a>
+                  <ScreenshotCard
+                    key={`${game.id}-${url}-${idx}`}
+                    url={url}
+                    alt={`${game.name} screenshot ${idx + 1}`}
+                  />
                 ))}
               </div>
             </div>
