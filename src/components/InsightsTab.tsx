@@ -157,6 +157,36 @@ function normalizeTitleKey(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '').trim();
 }
 
+function normalizeBaseTitle(name: string): string {
+  const beforeDelimiter = (name || '').split(/[:\-–—(]/)[0] || name;
+  return normalizeTitleKey(beforeDelimiter);
+}
+
+function normalizePublisherKey(sellerName: string): string {
+  const cleaned = (sellerName || '')
+    .toLowerCase()
+    .replace(
+      /\b(inc|ltd|llc|limited|corp|corporation|co|gmbh|pte|plc|srl|sa|bv|oyun|teknoloji|teknolojileri|anonim|sirketi|dijital|a\.?s\.?)\b/g,
+      ' '
+    )
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  return cleaned.split(/\s+/).slice(0, 2).join('');
+}
+
+function buildDedupKey(
+  name: string,
+  sellerName: string,
+  watchlistMatch?: WatchlistGame
+): string {
+  if (watchlistMatch) {
+    return `wl:${watchlistMatch.slug}`;
+  }
+  const baseTitle = normalizeBaseTitle(name) || normalizeTitleKey(name);
+  const basePub = normalizePublisherKey(sellerName);
+  return basePub ? `app:${baseTitle}|${basePub}` : `app:${baseTitle}`;
+}
+
 function isUpdatedWithinDays(
   dateIso: string | null | undefined,
   snapshotDate: string,
@@ -177,14 +207,29 @@ function buildRadarCandidates(
   const isDayOneBaseline = data.meta.previousSnapshotDate === null;
   const genresToScan: GenreKey[] = genreFilter === 'all' ? GENRE_ORDER : [genreFilter];
 
-  // Build quick Google Play lookup by normalized name to enrich iOS rows with installs & IAP
-  const gpByName = new Map<string, GooglePlayChartEntry>();
+  // Build quick Google Play lookups (preferring US USD pricing) to enrich Radar cards
+  const gpUsById = new Map<string, GooglePlayChartEntry>();
+  const gpUsByDedup = new Map<string, GooglePlayChartEntry>();
+  const gpAnyByDedup = new Map<string, GooglePlayChartEntry>();
+
+  for (const g of GENRE_ORDER) {
+    for (const item of data.stores.googlePlay.us?.[g] || []) {
+      gpUsById.set(item.id, item);
+      const wlMatch = findWatchlistMatch(data.watchlist, undefined, item.id);
+      const dKey = buildDedupKey(item.name, item.sellerName, wlMatch);
+      if (!gpUsByDedup.has(dKey)) {
+        gpUsByDedup.set(dKey, item);
+      }
+    }
+  }
+
   for (const cc of COUNTRY_ORDER) {
     for (const g of GENRE_ORDER) {
       for (const item of data.stores.googlePlay[cc]?.[g] || []) {
-        const key = normalizeTitleKey(item.name);
-        if (key && (!gpByName.has(key) || cc === 'us')) {
-          gpByName.set(key, item);
+        const wlMatch = findWatchlistMatch(data.watchlist, undefined, item.id);
+        const dKey = buildDedupKey(item.name, item.sellerName, wlMatch);
+        if (!gpAnyByDedup.has(dKey) || cc === 'us') {
+          gpAnyByDedup.set(dKey, item);
         }
       }
     }
@@ -213,8 +258,24 @@ function buildRadarCandidates(
 
   const considerCandidate = (cand: RadarCandidate) => {
     const existing = candidateMap.get(cand.key);
-    if (!existing || cand.score > existing.score) {
+    if (!existing) {
       candidateMap.set(cand.key, cand);
+      return;
+    }
+    if (cand.score > existing.score) {
+      candidateMap.set(cand.key, {
+        ...cand,
+        installs: cand.installs || existing.installs,
+        iapRaw: cand.iapRaw || existing.iapRaw,
+        countriesCount: Math.max(cand.countriesCount, existing.countriesCount),
+      });
+    } else {
+      candidateMap.set(cand.key, {
+        ...existing,
+        installs: existing.installs || cand.installs,
+        iapRaw: existing.iapRaw || cand.iapRaw,
+        countriesCount: Math.max(existing.countriesCount, cand.countriesCount),
+      });
     }
   };
 
@@ -230,6 +291,15 @@ function buildRadarCandidates(
         if (!isDayOneBaseline && !isRising) continue;
 
         const wl = findWatchlistMatch(data.watchlist, undefined, item.id);
+        const dedupKey = buildDedupKey(item.name, item.sellerName, wl);
+        const usGpMatch = gpUsById.get(item.id) || gpUsByDedup.get(dedupKey);
+        const preferredIap =
+          wl?.android?.inAppProductPrice ||
+          usGpMatch?.inAppProductPrice ||
+          item.inAppProductPrice;
+        const preferredInstalls =
+          wl?.android?.installs || usGpMatch?.installs || item.installs;
+
         const reach = marketReach.get(`gp:${item.id}`)?.size || 1;
         const recent = isUpdatedWithinDays(
           item.currentVersionReleaseDate,
@@ -268,16 +338,18 @@ function buildRadarCandidates(
           : reach * 22 +
             (wl ? 28 : 0) +
             (recent ? 12 : 0) +
-            (item.installs ? 10 : 0) +
-            (item.inAppProductPrice ? 6 : 0) +
+            (preferredInstalls ? 10 : 0) +
+            (preferredIap ? 6 : 0) +
             (cc === 'us' ? 8 : 0) +
             (21 - Math.min(item.rank, 20));
 
+        const baseDetail = gpEntryToDetail(item, cc, g, data.watchlist);
+
         considerCandidate({
-          key: `name:${normalizeTitleKey(item.name) || item.id}`,
+          key: dedupKey,
           id: item.id,
           store: 'googlePlay',
-          name: item.name,
+          name: wl?.name || item.name,
           sellerName: item.sellerName,
           icon: item.icon,
           genre: g,
@@ -287,8 +359,8 @@ function buildRadarCandidates(
           ratingDelta: item.ratingDelta,
           averageUserRating: item.averageUserRating,
           userRatingCount: item.userRatingCount,
-          installs: item.installs,
-          iapRaw: item.inAppProductPrice,
+          installs: preferredInstalls,
+          iapRaw: preferredIap,
           formattedPrice: item.formattedPrice,
           updatedAt: item.currentVersionReleaseDate,
           countriesCount: reach,
@@ -299,7 +371,11 @@ function buildRadarCandidates(
           metaAdLibraryUrl: item.metaAdLibraryUrl,
           googleAdsTransparencyUrl: item.googleAdsTransparencyUrl,
           score: momentumScore,
-          detail: gpEntryToDetail(item, cc, g, data.watchlist),
+          detail: {
+            ...baseDetail,
+            installs: preferredInstalls || baseDetail.installs,
+            inAppProductPrice: preferredIap || baseDetail.inAppProductPrice,
+          },
         });
       }
     }
@@ -318,7 +394,11 @@ function buildRadarCandidates(
           if (!isDayOneBaseline && !isRising) continue;
 
           const wl = findWatchlistMatch(data.watchlist, item.id, undefined);
-          const gpMatch = gpByName.get(normalizeTitleKey(item.name));
+          const dedupKey = buildDedupKey(item.name, item.sellerName, wl);
+          const usGpMatch = gpUsByDedup.get(dedupKey);
+          const anyGpMatch = gpAnyByDedup.get(dedupKey);
+          const gpMatch = usGpMatch || anyGpMatch;
+
           const reach = marketReach.get(`ios:${item.id}`)?.size || 1;
           const recent = isUpdatedWithinDays(
             item.currentVersionReleaseDate,
@@ -362,15 +442,23 @@ function buildRadarCandidates(
               (31 - Math.min(item.rank, 30)) * 0.6;
 
           const detail = iosEntryToDetail(item, cc, g, ch, data.watchlist);
-          // Enrich installs/IAP from Watchlist or Google Play name match
-          const installs = wl?.android?.installs || gpMatch?.installs || null;
-          const iapRaw = wl?.android?.inAppProductPrice || gpMatch?.inAppProductPrice || null;
+          // Enrich installs/IAP prioritizing Watchlist & US Google Play (USD)
+          const installs =
+            wl?.android?.installs ||
+            usGpMatch?.installs ||
+            anyGpMatch?.installs ||
+            null;
+          const iapRaw =
+            wl?.android?.inAppProductPrice ||
+            usGpMatch?.inAppProductPrice ||
+            anyGpMatch?.inAppProductPrice ||
+            null;
 
           considerCandidate({
-            key: `name:${normalizeTitleKey(item.name) || item.id}`,
+            key: dedupKey,
             id: item.id,
             store: 'appleAppStore',
-            name: item.name,
+            name: wl?.name || item.name,
             sellerName: item.sellerName,
             icon: item.artworkUrl512,
             genre: g,
@@ -396,7 +484,7 @@ function buildRadarCandidates(
             detail: {
               ...detail,
               installs: detail.installs || installs,
-              inAppProductPrice: detail.inAppProductPrice || iapRaw,
+              inAppProductPrice: iapRaw || detail.inAppProductPrice,
               googlePlayUrl: detail.googlePlayUrl || gpMatch?.trackViewUrl || null,
             },
           });
@@ -799,7 +887,7 @@ export function InsightsTab({ data, onSelectGame }: InsightsTabProps) {
               </h2>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Hands-on deconstruction of 5 key puzzle benchmarks — pair with Inspect Live Data to compare real ratings, screenshots &amp; 1–2★ reviews.
+              Hands-on deconstruction of 6 key puzzle benchmarks — pair with Inspect Live Data to compare real ratings, screenshots &amp; 1–2★ reviews.
             </p>
           </div>
         </div>

@@ -49,6 +49,25 @@ export const CORE_LOOP_TEARDOWNS: CoreLoopTeardown[] = [
       'Giving pure logic puzzles a visual reveal or themed chapter reward dramatically boosts D7 retention compared to abstract bare grids.',
   },
   {
+    id: 'nonogram-com',
+    name: 'Nonogram.com',
+    subgenre: 'Nonogram · Minimalist Logic Grid',
+    coreLoop: [
+      'Pick a grid difficulty (Easy 5×5 to Expert 15×15) or Daily Challenge',
+      'Toggle Fill vs. X-mark mode with 3-heart mistake protection',
+      'Auto-cross completed rows/columns for fast logical flow',
+      'Reveal minimalist icon & collect monthly event postcards',
+    ],
+    retentionHook:
+      'Clean distraction-free UX, Daily Challenge calendar trophies, and recurring seasonal postcard events that reward short daily habits.',
+    monetizationMix:
+      'Ad-supported (interstitials + rewarded revives/hints) with clean Remove Ads IAP ($3.99–$14.99).',
+    adAngle:
+      'Crisp, uncluttered grid-solving demos targeting brain-health & "relaxing logic puzzle" audiences on Meta and Google.',
+    marketTakeaway:
+      'Auto-assist ergonomics (auto-crossing finished lines, instant mistake feedback, clear visual hierarchy) make classic logic puzzles approachable to mass-market mobile players.',
+  },
+  {
     id: 'flow-free',
     name: 'Flow Free',
     subgenre: 'Path / Line Connection',

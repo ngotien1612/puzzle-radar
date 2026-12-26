@@ -53,7 +53,11 @@ export function formatIapPrice(
   fallback = 'Free'
 ): string {
   if (!price || !price.trim()) return fallback;
-  const cleaned = price.trim().replace(/\s+per\s+item$/i, '').trim();
+  const cleaned = price
+    .trim()
+    .replace(/\s+if\s+billed\s+through.*$/i, '')
+    .replace(/\s+per\s+item$/i, '')
+    .trim();
   return cleaned || fallback;
 }
 
