@@ -4,6 +4,7 @@ import {
   ExternalLink,
   Megaphone,
   Package,
+  PlayCircle,
   Search,
   Smartphone,
   Star,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { SelectedGameDetail } from '../types/market';
 import {
+  buildTikTokAdLibraryUrl,
   formatCompactNumber,
   formatDateShort,
   formatIapPrice,
@@ -293,63 +295,80 @@ export function GameDetailDrawer({ game, onClose }: GameDetailDrawerProps) {
             </div>
           )}
 
-          {/* 4 External Links */}
+          {/* External Store & Ad Intelligence Links */}
           <div>
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2.5">
               Store &amp; Ad Intelligence Links
             </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <a
-                href={appStoreHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:border-indigo-300 hover:bg-indigo-50/40 transition-colors text-xs font-semibold text-slate-800"
-              >
-                <span className="flex items-center gap-2">
-                  <Smartphone className="w-4 h-4 text-slate-600" />
-                  {game.appStoreUrl ? 'App Store' : 'Search App Store'}
-                </span>
-                <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
-              </a>
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <a
+                  href={appStoreHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:border-indigo-300 hover:bg-indigo-50/40 transition-colors text-xs font-semibold text-slate-800"
+                >
+                  <span className="flex items-center gap-2">
+                    <Smartphone className="w-4 h-4 text-slate-600" />
+                    {game.appStoreUrl ? 'App Store' : 'Search App Store'}
+                  </span>
+                  <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+                </a>
 
-              <a
-                href={googlePlayHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 hover:bg-emerald-50/40 transition-colors text-xs font-semibold text-slate-800"
-              >
-                <span className="flex items-center gap-2">
-                  <Smartphone className="w-4 h-4 text-emerald-600" />
-                  {game.googlePlayUrl ? 'Google Play' : 'Search Google Play'}
-                </span>
-                <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
-              </a>
+                <a
+                  href={googlePlayHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 hover:bg-emerald-50/40 transition-colors text-xs font-semibold text-slate-800"
+                >
+                  <span className="flex items-center gap-2">
+                    <Smartphone className="w-4 h-4 text-emerald-600" />
+                    {game.googlePlayUrl ? 'Google Play' : 'Search Google Play'}
+                  </span>
+                  <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+                </a>
+              </div>
 
-              <a
-                href={game.metaAdLibraryUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50/50 hover:bg-indigo-100/70 transition-colors text-xs font-semibold text-indigo-800"
-              >
-                <span className="flex items-center gap-2">
-                  <Megaphone className="w-4 h-4 text-indigo-600" />
-                  Meta Ad Library
-                </span>
-                <ExternalLink className="w-3.5 h-3.5 text-indigo-500" />
-              </a>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <a
+                  href={game.metaAdLibraryUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between px-3 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50/50 hover:bg-indigo-100/70 transition-colors text-xs font-semibold text-indigo-800"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Megaphone className="w-4 h-4 text-indigo-600 shrink-0" />
+                    Meta Ads
+                  </span>
+                  <ExternalLink className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                </a>
 
-              <a
-                href={game.googleAdsTransparencyUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex items-center justify-between px-3.5 py-2.5 rounded-xl border border-blue-200 bg-blue-50/50 hover:bg-blue-100/70 transition-colors text-xs font-semibold text-blue-800"
-              >
-                <span className="flex items-center gap-2">
-                  <Search className="w-4 h-4 text-blue-600" />
-                  Google Ads Transparency
-                </span>
-                <ExternalLink className="w-3.5 h-3.5 text-blue-500" />
-              </a>
+                <a
+                  href={buildTikTokAdLibraryUrl(game.name)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between px-3 py-2.5 rounded-xl border border-rose-200 bg-rose-50/50 hover:bg-rose-100/70 transition-colors text-xs font-semibold text-rose-800"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <PlayCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    TikTok Ads
+                  </span>
+                  <ExternalLink className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                </a>
+
+                <a
+                  href={game.googleAdsTransparencyUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-between px-3 py-2.5 rounded-xl border border-blue-200 bg-blue-50/50 hover:bg-blue-100/70 transition-colors text-xs font-semibold text-blue-800"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Search className="w-4 h-4 text-blue-600 shrink-0" />
+                    Google Ads
+                  </span>
+                  <ExternalLink className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                </a>
+              </div>
             </div>
           </div>
         </div>

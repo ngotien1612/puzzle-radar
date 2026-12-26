@@ -4,6 +4,7 @@ import {
   AlertCircle,
   CalendarDays,
   Info,
+  Lightbulb,
   Radar,
   RefreshCw,
   ShieldCheck,
@@ -12,17 +13,19 @@ import {
 import type { MarketPayload, SelectedGameDetail } from './types/market';
 import { DataNotesModal } from './components/DataNotesModal';
 import { GameDetailDrawer } from './components/GameDetailDrawer';
+import { InsightsTab } from './components/InsightsTab';
 import { MarketPulseTab } from './components/MarketPulseTab';
 import { TopChartsTab } from './components/TopChartsTab';
 import { WatchlistTab } from './components/WatchlistTab';
 import { formatDateShort } from './utils/marketHelpers';
 
-type TabKey = 'pulse' | 'charts' | 'watchlist';
+type TabKey = 'pulse' | 'charts' | 'watchlist' | 'insights';
 
 const TABS: Array<{ key: TabKey; label: string; icon: typeof Activity }> = [
   { key: 'pulse', label: 'Market Pulse', icon: Activity },
   { key: 'charts', label: 'Top Charts', icon: Trophy },
   { key: 'watchlist', label: 'Competitor Watchlist', icon: ShieldCheck },
+  { key: 'insights', label: 'Insights', icon: Lightbulb },
 ];
 
 export default function App() {
@@ -214,6 +217,9 @@ export default function App() {
             )}
             {activeTab === 'watchlist' && (
               <WatchlistTab data={data} onSelectGame={setSelectedGame} />
+            )}
+            {activeTab === 'insights' && (
+              <InsightsTab data={data} onSelectGame={setSelectedGame} />
             )}
           </>
         )}

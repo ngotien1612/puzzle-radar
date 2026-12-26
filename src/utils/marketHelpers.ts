@@ -78,6 +78,18 @@ export function formatReleaseNotes(
     .replace(/\n{3,}/g, '\n\n');
 }
 
+export function buildTikTokAdLibraryUrl(name: string): string {
+  return `https://library.tiktok.com/ads?region=all&adv_name=${encodeURIComponent(
+    (name || '').trim()
+  )}`;
+}
+
+export function buildAppMagicUrl(name: string): string {
+  return `https://appmagic.rocks/top-charts/apps?search=${encodeURIComponent(
+    (name || '').trim()
+  )}`;
+}
+
 export function getLatestWatchlistTimestamp(game: WatchlistGame): number {
   const candidates = [
     game.ios?.currentVersionReleaseDate,
