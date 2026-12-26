@@ -1,0 +1,92 @@
+[
+  {
+    "slug": "hashi-bridges",
+    "name": "Hashi: Bridges",
+    "niche": "Hashi / Bridges",
+    "relevance": "Direct competitor",
+    "iosId": "567583852",
+    "androidId": "com.conceptispuzzles.hashi",
+    "notes": "Classic Conceptis Hashiwo Kakero (Bridges) benchmark"
+  },
+  {
+    "slug": "picture-cross",
+    "name": "Picture Cross",
+    "niche": "Nonogram / Logic Grid",
+    "relevance": "Adjacent logic grid",
+    "iosId": "977150768",
+    "androidId": "com.appynation.wbpc",
+    "notes": "AppyNation / puzzling.com nonogram with strong themed pack monetization"
+  },
+  {
+    "slug": "nonogram-com",
+    "name": "Nonogram.com",
+    "niche": "Nonogram / Logic Grid",
+    "relevance": "Adjacent logic grid",
+    "iosId": "1452992954",
+    "androidId": "com.easybrain.nonogram",
+    "notes": "Easybrain flagship nonogram - clean UX & high ad/IAP scale"
+  },
+  {
+    "slug": "flow-free",
+    "name": "Flow Free",
+    "niche": "Path / Line Connection",
+    "relevance": "Adjacent line-connect",
+    "iosId": "526641427",
+    "androidId": "com.bigduckgames.flow",
+    "notes": "Evergreen grid connection puzzle with level-pack IAPs"
+  },
+  {
+    "slug": "connect-master",
+    "name": "Connect Master - Match Puzzle",
+    "niche": "Connection / Match Puzzle",
+    "relevance": "Adjacent connect puzzle",
+    "iosId": "6745692355",
+    "androidId": "com.game.people.connector",
+    "notes": "Modern hybrid-casual connection puzzle scaling on paid UA"
+  },
+  {
+    "slug": "blockudoku",
+    "name": "Blockudoku",
+    "niche": "Grid Block Logic",
+    "relevance": "Adjacent grid puzzle",
+    "iosId": "1452227871",
+    "androidId": "com.easybrain.block.puzzle.games",
+    "notes": "Easybrain 9x9 grid puzzle - strong retention & daily challenge loop"
+  },
+  {
+    "slug": "block-blast",
+    "name": "Block Blast!",
+    "niche": "Block Puzzle",
+    "relevance": "Category leader",
+    "iosId": "1617391485",
+    "androidId": "com.block.juggle",
+    "notes": "Top free puzzle giant - benchmark for onboarding & session length"
+  },
+  {
+    "slug": "wordscapes",
+    "name": "Wordscapes",
+    "niche": "Word Puzzle",
+    "relevance": "Word category leader",
+    "iosId": "1207472156",
+    "androidId": "com.peoplefun.wordcross",
+    "notes": "PeopleFun word puzzle benchmark for meta progression & calming art"
+  },
+  {
+    "slug": "royal-match",
+    "name": "Royal Match",
+    "niche": "Match-3 Casual",
+    "relevance": "Top grossing benchmark",
+    "iosId": "1482155847",
+    "androidId": "com.dreamgames.royalmatch",
+    "notes": "Dream Games top-grossing leader - benchmark for liveops & IAP packaging"
+  },
+  {
+    "slug": "two-dots",
+    "name": "Two Dots",
+    "niche": "Dot / Line Connection",
+    "relevance": "Adjacent connection puzzle",
+    "iosId": "880178264",
+    "androidId": "com.weplaydots.twodotsandroid",
+    "notes": "Stylized connection puzzle with map progression & treasure hunts"
+  }
+]
