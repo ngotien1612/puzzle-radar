@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Calendar,
   ExternalLink,
+  Flame,
+  Globe2,
   Megaphone,
   Package,
   PlayCircle,
@@ -10,9 +12,11 @@ import {
   Star,
   Tag,
   X,
+  Zap,
 } from 'lucide-react';
 import type { SelectedGameDetail } from '../types/market';
 import {
+  COUNTRY_META,
   buildTikTokAdLibraryUrl,
   formatCompactNumber,
   formatDateShort,
@@ -150,6 +154,35 @@ export function GameDetailDrawer({ game, onClose }: GameDetailDrawerProps) {
                 <RankDeltaBadge delta={game.rankDelta} />
               </span>
             )}
+            {game.ageDays !== undefined && game.ageDays !== null && (
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold ${
+                  game.ageDays <= 30
+                    ? 'bg-rose-50 text-rose-700 border border-rose-200/80'
+                    : 'bg-indigo-50 text-indigo-700 border border-indigo-200/70'
+                }`}
+                title={game.releaseDate ? `Released ${game.releaseDate}` : undefined}
+              >
+                <Flame className="w-3.5 h-3.5" />
+                {game.ageDays <= 30 ? `Fresh · ${game.ageDays}d old` : `${game.ageDays}d old`}
+              </span>
+            )}
+            {game.ratingsPerDay !== undefined && game.ratingsPerDay !== null && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 font-semibold border border-amber-200/80">
+                <Zap className="w-3.5 h-3.5 text-amber-600" />
+                {game.ratingsPerDay.toLocaleString('en-US', {
+                  maximumFractionDigits: 1,
+                })}{' '}
+                ratings/day
+              </span>
+            )}
+            {game.markets && game.markets.length > 0 && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-50 text-sky-800 font-medium">
+                <Globe2 className="w-3.5 h-3.5" />
+                {game.markets.length}/5 Mkts (
+                {game.markets.map((cc) => COUNTRY_META[cc].label).join(', ')})
+              </span>
+            )}
             {game.installs && (
               <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-medium">
                 {game.installs} installs
@@ -263,16 +296,30 @@ export function GameDetailDrawer({ game, onClose }: GameDetailDrawerProps) {
             </div>
           )}
 
-          {/* Release Notes */}
-          <div>
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-              Latest Release Notes
-            </h3>
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/70 text-xs text-slate-700 whitespace-pre-line leading-relaxed max-h-48 overflow-y-auto scrollbar-thin">
-              {formatReleaseNotes(game.releaseNotes, false) ||
-                'No public release notes available from this store endpoint.'}
+          {/* Description / Core Gameplay Snippet (when available from New & Rising) */}
+          {game.descriptionSnippet && (
+            <div>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                Store Description &amp; Core Hook
+              </h3>
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/70 text-xs text-slate-700 leading-relaxed">
+                {game.descriptionSnippet}
+              </div>
             </div>
-          </div>
+          )}
+
+          {/* Release Notes */}
+          {(!game.descriptionSnippet || game.releaseNotes) && (
+            <div>
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                Latest Release Notes
+              </h3>
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/70 text-xs text-slate-700 whitespace-pre-line leading-relaxed max-h-48 overflow-y-auto scrollbar-thin">
+                {formatReleaseNotes(game.releaseNotes, false) ||
+                  'No public release notes available from this store endpoint.'}
+              </div>
+            </div>
+          )}
 
           {/* Horizontal Screenshots */}
           {game.screenshotUrls.length > 0 && (

@@ -6,6 +6,7 @@ import type {
   IosChartEntry,
   IosChartKey,
   MarketPayload,
+  NewAndRisingItem,
   SelectedGameDetail,
   WatchlistGame,
 } from '../types/market';
@@ -281,6 +282,54 @@ export function watchlistToDetail(game: WatchlistGame): SelectedGameDetail {
       : null,
     niche: game.niche,
     notes: game.notes,
+  };
+}
+
+export function newAndRisingToDetail(item: NewAndRisingItem): SelectedGameDetail {
+  const storePrefix =
+    item.store === 'both'
+      ? 'App Store + Google Play'
+      : item.store === 'app_store'
+        ? 'App Store'
+        : 'Google Play';
+  const chartLabel =
+    item.bestRankChart === 'top_grossing'
+      ? 'Top Grossing'
+      : item.bestRankChart === 'top_free'
+        ? 'Top Free'
+        : 'Top Notable';
+
+  return {
+    id: item.id,
+    name: item.name,
+    sellerName: item.developer || 'Unknown Publisher',
+    icon: item.icon,
+    storeLabel: `${storePrefix} · ${chartLabel}`,
+    countryLabel: `${COUNTRY_META[item.bestRankCountry].label} (${COUNTRY_META[item.bestRankCountry].fullName})`,
+    genreLabel: GENRE_META[item.genre].label,
+    rank: item.bestRank,
+    rankDelta: item.isNew ? 'NEW' : item.rankDelta,
+    averageUserRating: item.averageUserRating,
+    userRatingCount: item.userRatingCount,
+    ratingDelta: item.ratingDelta,
+    version: item.version,
+    currentVersionReleaseDate: item.currentVersionReleaseDate,
+    releaseNotes: null,
+    formattedPrice: 'Free',
+    inAppProductPrice: item.inAppProductPrice,
+    installs: item.installs,
+    containsAds: null,
+    screenshotUrls: item.screenshots || [],
+    appStoreUrl: item.storeUrls.appStore,
+    googlePlayUrl: item.storeUrls.googlePlay,
+    metaAdLibraryUrl: item.adLinks.meta,
+    googleAdsTransparencyUrl: item.adLinks.google,
+    releaseDate: item.releaseDate,
+    ageDays: item.ageDays,
+    ratingsPerDay: item.ratingsPerDay,
+    descriptionSnippet: item.descriptionSnippet,
+    markets: item.markets,
+    breakoutScore: item.breakoutScore,
   };
 }
 

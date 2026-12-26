@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """
-PuzzleRadar - Mobile Game Market Data Pipeline (Step 1)
-Fetches real market charts from Apple App Store & Google Play across 5 countries
-and 3 puzzle-adjacent genres, plus detailed competitor watchlist intelligence
-including 1-2 star user reviews and historical rank/rating deltas.
+PuzzleRadar - Mobile Game Market Data Pipeline
+Fetches real market charts from Apple App Store (Top 100 scan, Top 30 stored)
+& Google Play across 5 countries and 3 puzzle-adjacent genres, plus detailed
+competitor watchlist intelligence, historical rank/rating deltas, and a
+deduplicated `newAndRising` breakout radar (games launched within <= 180 days).
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -33,6 +35,7 @@ HISTORY_DIR = DATA_DIR / "history"
 LATEST_PATH = DATA_DIR / "latest.json"
 
 COUNTRIES = ["us", "gb", "jp", "kr", "vn"]
+COUNTRY_PRIORITY = {cc: idx for idx, cc in enumerate(COUNTRIES)}
 
 IOS_GENRES = {
     "puzzle": {"id": "7012", "label": "Puzzle"},
@@ -45,7 +48,8 @@ IOS_CHARTS = {
     "top_grossing": "topgrossingapplications",
 }
 
-IOS_RSS_LIMIT = 30
+IOS_RSS_SCAN_LIMIT = 100
+IOS_CHART_STORE_LIMIT = 30
 IOS_LOOKUP_BATCH_SIZE = 50
 
 GP_GENRES = {
@@ -74,7 +78,12 @@ GP_SEARCH_HITS = 30
 GP_MAX_WORKERS = 4
 WATCHLIST_LOW_STAR_TARGET = 10
 MAX_SCREENSHOTS = 5
+MAX_NEW_RISING_SCREENSHOTS = 4
 MAX_RELEASE_NOTES_LEN = 1200
+MAX_DESCRIPTION_SNIPPET_LEN = 280
+
+NEW_AND_RISING_MAX_AGE_DAYS = 180
+NEW_AND_RISING_LIMIT = 60
 
 HTTP_TIMEOUT = 15
 HTTP_HEADERS = {
@@ -85,6 +94,12 @@ HTTP_HEADERS = {
     ),
     "Accept": "application/json, text/plain, */*",
 }
+
+CORP_SUFFIX_RE = re.compile(
+    r"\b(inc|ltd|llc|limited|corp|corporation|co|gmbh|pte|plc|srl|sa|bv|"
+    r"oyun|teknoloji|teknolojileri|anonim|sirketi|dijital|a\.?s\.?)\b",
+    re.IGNORECASE,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -100,6 +115,9 @@ def build_ad_links(name: str) -> dict[str, str]:
         "googleAdsTransparencyUrl": (
             f"https://adstransparency.google.com/?text={encoded}"
         ),
+        "tiktokAdLibraryUrl": (
+            f"https://library.tiktok.com/ads?region=all&adv_name={encoded}"
+        ),
     }
 
 
@@ -110,6 +128,90 @@ def truncate_text(text: str | None, max_len: int = MAX_RELEASE_NOTES_LEN) -> str
     if len(cleaned) <= max_len:
         return cleaned
     return cleaned[: max_len - 3].rstrip() + "..."
+
+
+def make_description_snippet(
+    text: str | None, max_len: int = MAX_DESCRIPTION_SNIPPET_LEN
+) -> str | None:
+    if not text:
+        return None
+    # Collapse blank lines and excessive whitespace into crisp single-spaced text
+    lines = [re.sub(r"\s+", " ", ln).strip() for ln in str(text).replace("\r\n", "\n").split("\n")]
+    cleaned = " ".join([ln for ln in lines if ln])
+    if not cleaned:
+        return None
+    if len(cleaned) <= max_len:
+        return cleaned
+    cut = cleaned[: max_len - 3]
+    # Avoid cutting mid-word when possible
+    if " " in cut and len(cut.rsplit(" ", 1)[0]) >= max_len // 2:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,.;:-") + "..."
+
+
+def parse_release_date_iso(raw: Any) -> str | None:
+    """Parse Apple ISO-8601 or Google Play human release date into YYYY-MM-DD."""
+    if not raw:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+
+    # ISO prefix YYYY-MM-DD (covers Apple iTunes RSS & Lookup timestamps)
+    m = re.match(r"^(\d{4}-\d{2}-\d{2})", s)
+    if m:
+        try:
+            date.fromisoformat(m.group(1))
+            return m.group(1)
+        except ValueError:
+            pass
+
+    # Common Google Play formats (lang='en'): "Apr 10, 2019", "November 13, 2026", "13 Nov 2026"
+    for fmt in ("%b %d, %Y", "%B %d, %Y", "%d %b %Y", "%d %B %Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(s, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+
+    return None
+
+
+def compute_age_days(release_iso: str | None, snapshot_date: date) -> int | None:
+    """Return non-negative age in days, or None if unparseable or future pre-order."""
+    if not release_iso:
+        return None
+    try:
+        rel = date.fromisoformat(release_iso)
+    except ValueError:
+        return None
+    delta = (snapshot_date - rel).days
+    # Allow small timezone drift (-2..0 days -> 0), exclude future pre-orders (< -2)
+    if delta < -2:
+        return None
+    return max(0, delta)
+
+
+def normalize_alnum(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (text or "").lower()).strip()
+
+
+def normalize_base_title(name: str) -> str:
+    before_delim = re.split(r"[:\-–—(]", name or "", maxsplit=1)[0]
+    return normalize_alnum(before_delim) or normalize_alnum(name or "")
+
+
+def normalize_publisher(dev: str) -> str:
+    cleaned = CORP_SUFFIX_RE.sub(" ", (dev or "").lower())
+    cleaned = re.sub(r"[^a-z0-9]+", " ", cleaned).strip()
+    return "".join(cleaned.split()[:2])
+
+
+def build_cross_store_key(name: str, developer: str) -> str | None:
+    base_title = normalize_base_title(name)
+    if not base_title or len(base_title) < 3:
+        return None
+    base_pub = normalize_publisher(developer)
+    return f"{base_title}|{base_pub}" if base_pub else None
 
 
 def unix_to_iso(ts: int | float | None) -> str | None:
@@ -224,9 +326,12 @@ def load_previous_snapshot(today_str: str) -> tuple[str | None, dict[str, Any] |
 def build_previous_indexes(prev_data: dict[str, Any] | None) -> dict[str, Any]:
     indexes: dict[str, Any] = {
         "hasPrev": prev_data is not None,
-        "iosCharts": {},      # (cc, genre, chart) -> {app_id: (rank, ratingCount)}
-        "gpCharts": {},       # (cc, genre) -> {app_id: (rank, ratingCount)}
-        "watchlist": {},      # slug -> {"iosRatingCount": int|None, "androidRatingCount": int|None}
+        "iosCharts": {},          # (cc, genre, chart) -> {app_id: (rank, ratingCount)}
+        "gpCharts": {},           # (cc, genre) -> {app_id: (rank, ratingCount)}
+        "watchlist": {},          # slug -> {"iosRatingCount": int|None, "androidRatingCount": int|None}
+        "hasPrevNewRising": False,
+        "newAndRisingById": {},   # id -> (bestRank, userRatingCount)
+        "newAndRisingByKey": {},  # cross_key -> (bestRank, userRatingCount)
     }
     if not prev_data:
         return indexes
@@ -276,6 +381,18 @@ def build_previous_indexes(prev_data: dict[str, Any] | None) -> dict[str, Any]:
                 "androidRatingCount": safe_int((item.get("android") or {}).get("userRatingCount")),
             }
 
+    prev_nar = prev_data.get("newAndRising")
+    if isinstance(prev_nar, list) and len(prev_nar) > 0:
+        indexes["hasPrevNewRising"] = True
+        for item in prev_nar:
+            rec = (safe_int(item.get("bestRank")), safe_int(item.get("userRatingCount")))
+            iid = str(item.get("id", "")).strip()
+            if iid:
+                indexes["newAndRisingById"][iid] = rec
+            ck = build_cross_store_key(item.get("name", ""), item.get("developer", ""))
+            if ck:
+                indexes["newAndRisingByKey"][ck] = rec
+
     return indexes
 
 
@@ -303,7 +420,7 @@ def compute_deltas(
 
 
 # ---------------------------------------------------------------------------
-# Apple App Store Scraper
+# Apple App Store Scraper (Scan Top 100, Store Top 30)
 # ---------------------------------------------------------------------------
 def parse_ios_rss_entry(entry: dict[str, Any], rank: int) -> dict[str, Any]:
     id_attrs = entry.get("id", {}).get("attributes", {})
@@ -315,6 +432,7 @@ def parse_ios_rss_entry(entry: dict[str, Any], rank: int) -> dict[str, Any]:
     icon = images[-1].get("label") if isinstance(images, list) and images else None
     price = entry.get("im:price", {}).get("label")
     release_date = entry.get("im:releaseDate", {}).get("label")
+    summary = entry.get("summary", {}).get("label")
     category = entry.get("category", {}).get("attributes", {}).get("label")
 
     track_url = None
@@ -337,6 +455,7 @@ def parse_ios_rss_entry(entry: dict[str, Any], rank: int) -> dict[str, Any]:
         "artworkUrl512": icon,
         "formattedPrice": price,
         "releaseDate": release_date,
+        "summary": summary,
         "primaryGenreName": category,
         "trackViewUrl": track_url,
     }
@@ -370,23 +489,25 @@ def batch_ios_lookup(
                     "error": str(exc),
                 }
             )
-        time.sleep(0.15)
+        time.sleep(0.2)
     return lookup_map
 
 
 def fetch_apple_app_store(
     session: requests.Session,
     prev_indexes: dict[str, Any],
+    snapshot_date: date,
     errors: list[dict[str, Any]],
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     store_data: dict[str, Any] = {}
+    ios_new_candidates: list[dict[str, Any]] = []
     has_prev = prev_indexes["hasPrev"]
 
     for cc in COUNTRIES:
-        print(f"[iOS] Fetching charts for country={cc.upper()} ...")
+        print(f"[iOS] Scanning Top {IOS_RSS_SCAN_LIMIT} charts for country={cc.upper()} ...")
         store_data[cc] = {}
         raw_charts: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        all_ids_for_country: list[str] = []
+        lookup_ids_for_country: list[str] = []
 
         for genre_key, genre_cfg in IOS_GENRES.items():
             store_data[cc][genre_key] = {}
@@ -394,7 +515,7 @@ def fetch_apple_app_store(
             for chart_key, feed_type in IOS_CHARTS.items():
                 rss_url = (
                     f"https://itunes.apple.com/{cc}/rss/{feed_type}/"
-                    f"limit={IOS_RSS_LIMIT}/genre={genre_id}/json"
+                    f"limit={IOS_RSS_SCAN_LIMIT}/genre={genre_id}/json"
                 )
                 entries_parsed: list[dict[str, Any]] = []
                 try:
@@ -406,7 +527,9 @@ def fetch_apple_app_store(
                         parsed = parse_ios_rss_entry(raw_entry, rank_idx)
                         if parsed["id"]:
                             entries_parsed.append(parsed)
-                            all_ids_for_country.append(parsed["id"])
+                            # Always lookup Top 30; for 31..100 lookup all unique IDs so
+                            # releaseDate is 100% verified by Lookup API
+                            lookup_ids_for_country.append(parsed["id"])
                 except Exception as exc:
                     errors.append(
                         {
@@ -421,58 +544,101 @@ def fetch_apple_app_store(
                 raw_charts[(genre_key, chart_key)] = entries_parsed
                 time.sleep(0.1)
 
-        # Batch enrich via iTunes Lookup API (max 50 IDs/call)
-        lookup_map = batch_ios_lookup(session, all_ids_for_country, cc, errors)
+        # Batch enrich all unique Top 100 IDs for this country (50 IDs/call)
+        lookup_map = batch_ios_lookup(session, lookup_ids_for_country, cc, errors)
 
         for (genre_key, chart_key), base_entries in raw_charts.items():
             prev_map = prev_indexes["iosCharts"].get((cc, genre_key, chart_key), {})
-            enriched_list: list[dict[str, Any]] = []
+            enriched_top30: list[dict[str, Any]] = []
+
             for base in base_entries:
                 app_id = base["id"]
                 meta = lookup_map.get(app_id, {})
                 name = meta.get("trackName") or base["name"]
-                rating_count = safe_int(meta.get("userRatingCount"))
-                rank_delta, rating_delta = compute_deltas(
-                    has_prev, prev_map, app_id, base["rank"], rating_count
+                seller = meta.get("sellerName") or base["sellerName"]
+                icon = (
+                    meta.get("artworkUrl512")
+                    or meta.get("artworkUrl100")
+                    or base["artworkUrl512"]
                 )
+                rating = safe_round(meta.get("averageUserRating"), 2)
+                rating_count = safe_int(meta.get("userRatingCount"))
+                raw_rel_date = meta.get("releaseDate") or base["releaseDate"]
+                rel_iso = parse_release_date_iso(raw_rel_date)
+                age_days = compute_age_days(rel_iso, snapshot_date)
                 screenshots = meta.get("screenshotUrls") or []
                 if isinstance(screenshots, list):
                     screenshots = screenshots[:MAX_SCREENSHOTS]
+                else:
+                    screenshots = []
+                track_url = meta.get("trackViewUrl") or base["trackViewUrl"]
+                formatted_price = meta.get("formattedPrice") or base["formattedPrice"]
 
-                ad_links = build_ad_links(name)
-                enriched_list.append(
-                    {
-                        "id": app_id,
-                        "bundleId": meta.get("bundleId") or base["bundleId"],
-                        "rank": base["rank"],
-                        "rankDelta": rank_delta,
-                        "name": name,
-                        "sellerName": meta.get("sellerName") or base["sellerName"],
-                        "artworkUrl512": (
-                            meta.get("artworkUrl512")
-                            or meta.get("artworkUrl100")
-                            or base["artworkUrl512"]
-                        ),
-                        "averageUserRating": safe_round(meta.get("averageUserRating"), 2),
-                        "userRatingCount": rating_count,
-                        "ratingDelta": rating_delta,
-                        "version": meta.get("version"),
-                        "currentVersionReleaseDate": meta.get("currentVersionReleaseDate"),
-                        "releaseDate": meta.get("releaseDate") or base["releaseDate"],
-                        "releaseNotes": truncate_text(meta.get("releaseNotes")),
-                        "formattedPrice": meta.get("formattedPrice") or base["formattedPrice"],
-                        "primaryGenreName": (
-                            meta.get("primaryGenreName") or base["primaryGenreName"]
-                        ),
-                        "screenshotUrls": screenshots,
-                        "trackViewUrl": meta.get("trackViewUrl") or base["trackViewUrl"],
-                        "metaAdLibraryUrl": ad_links["metaAdLibraryUrl"],
-                        "googleAdsTransparencyUrl": ad_links["googleAdsTransparencyUrl"],
-                    }
-                )
-            store_data[cc][genre_key][chart_key] = enriched_list
+                # Collect into Top 30 stored chart
+                if base["rank"] <= IOS_CHART_STORE_LIMIT:
+                    rank_delta, rating_delta = compute_deltas(
+                        has_prev, prev_map, app_id, base["rank"], rating_count
+                    )
+                    ad_links = build_ad_links(name)
+                    enriched_top30.append(
+                        {
+                            "id": app_id,
+                            "bundleId": meta.get("bundleId") or base["bundleId"],
+                            "rank": base["rank"],
+                            "rankDelta": rank_delta,
+                            "name": name,
+                            "sellerName": seller,
+                            "artworkUrl512": icon,
+                            "averageUserRating": rating,
+                            "userRatingCount": rating_count,
+                            "ratingDelta": rating_delta,
+                            "version": meta.get("version"),
+                            "currentVersionReleaseDate": meta.get("currentVersionReleaseDate"),
+                            "releaseDate": raw_rel_date,
+                            "releaseNotes": truncate_text(meta.get("releaseNotes")),
+                            "formattedPrice": formatted_price,
+                            "primaryGenreName": (
+                                meta.get("primaryGenreName") or base["primaryGenreName"]
+                            ),
+                            "screenshotUrls": screenshots,
+                            "trackViewUrl": track_url,
+                            "metaAdLibraryUrl": ad_links["metaAdLibraryUrl"],
+                            "googleAdsTransparencyUrl": ad_links["googleAdsTransparencyUrl"],
+                        }
+                    )
 
-    return store_data
+                # Collect into New & Rising pool if launched within <= 180 days
+                if rel_iso and age_days is not None and age_days <= NEW_AND_RISING_MAX_AGE_DAYS:
+                    ios_new_candidates.append(
+                        {
+                            "store": "app_store",
+                            "id": app_id,
+                            "name": name,
+                            "developer": seller,
+                            "genre": genre_key,
+                            "country": cc,
+                            "chart": chart_key,
+                            "rank": base["rank"],
+                            "icon": icon,
+                            "releaseDate": rel_iso,
+                            "ageDays": age_days,
+                            "averageUserRating": rating,
+                            "userRatingCount": rating_count,
+                            "version": meta.get("version"),
+                            "currentVersionReleaseDate": meta.get("currentVersionReleaseDate"),
+                            "formattedPrice": formatted_price,
+                            "inAppProductPrice": None,
+                            "installs": None,
+                            "description": meta.get("description") or base.get("summary"),
+                            "screenshots": screenshots[:MAX_NEW_RISING_SCREENSHOTS],
+                            "appStoreUrl": track_url,
+                            "googlePlayUrl": None,
+                        }
+                    )
+
+            store_data[cc][genre_key][chart_key] = enriched_top30
+
+    return store_data, ios_new_candidates
 
 
 # ---------------------------------------------------------------------------
@@ -536,9 +702,11 @@ def fetch_gp_app_detail(app_id: str, country: str) -> dict[str, Any] | None:
 
 def fetch_google_play(
     prev_indexes: dict[str, Any],
+    snapshot_date: date,
     errors: list[dict[str, Any]],
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     store_data: dict[str, Any] = {}
+    gp_new_candidates: list[dict[str, Any]] = []
     has_prev = prev_indexes["hasPrev"]
 
     for cc in COUNTRIES:
@@ -585,6 +753,12 @@ def fetch_google_play(
                 app_id = base.get("appId", "")
                 detail = details_map.get(app_id, {})
                 name = detail.get("title") or base.get("title") or app_id
+                seller = detail.get("developer") or base.get("developer") or ""
+                icon = detail.get("icon") or base.get("icon")
+                rating = safe_round(
+                    detail.get("score") if detail.get("score") is not None else base.get("score"),
+                    2,
+                )
                 rating_count = safe_int(detail.get("ratings"))
                 rank_delta, rating_delta = compute_deltas(
                     has_prev, prev_map, app_id, rank_idx, rating_count
@@ -602,6 +776,18 @@ def fetch_google_play(
                 screenshots = detail.get("screenshots") or base.get("screenshots") or []
                 if isinstance(screenshots, list):
                     screenshots = screenshots[:MAX_SCREENSHOTS]
+                else:
+                    screenshots = []
+
+                rel_iso = parse_release_date_iso(detail.get("released"))
+                age_days = compute_age_days(rel_iso, snapshot_date)
+                track_url = (
+                    detail.get("url")
+                    or f"https://play.google.com/store/apps/details?id={app_id}"
+                )
+                updated_iso = unix_to_iso(detail.get("updated"))
+                installs = detail.get("installs") or base.get("installs")
+                iap_price = detail.get("inAppProductPrice")
 
                 ad_links = build_ad_links(name)
                 enriched_list.append(
@@ -610,39 +796,386 @@ def fetch_google_play(
                         "rank": rank_idx,
                         "rankDelta": rank_delta,
                         "name": name,
-                        "sellerName": detail.get("developer") or base.get("developer") or "",
-                        "icon": detail.get("icon") or base.get("icon"),
-                        "averageUserRating": safe_round(
-                            detail.get("score") if detail.get("score") is not None else base.get("score"),
-                            2,
-                        ),
+                        "sellerName": seller,
+                        "icon": icon,
+                        "averageUserRating": rating,
                         "userRatingCount": rating_count,
                         "ratingDelta": rating_delta,
                         "reviewsCount": safe_int(detail.get("reviews")),
-                        "installs": detail.get("installs") or base.get("installs"),
+                        "installs": installs,
                         "realInstalls": safe_int(detail.get("realInstalls")),
                         "version": detail.get("version"),
-                        "currentVersionReleaseDate": unix_to_iso(detail.get("updated")),
+                        "currentVersionReleaseDate": updated_iso,
                         "lastUpdatedOn": detail.get("lastUpdatedOn"),
-                        "releaseDate": detail.get("released"),
+                        "releaseDate": rel_iso or detail.get("released"),
+                        "ageDays": age_days,
                         "formattedPrice": formatted_price,
-                        "inAppProductPrice": detail.get("inAppProductPrice"),
+                        "inAppProductPrice": iap_price,
                         "offersIAP": detail.get("offersIAP"),
                         "containsAds": detail.get("containsAds"),
                         "primaryGenreName": detail.get("genre") or base.get("genre"),
                         "genreId": detail.get("genreId") or GP_GENRES[genre_key]["genreId"],
                         "screenshotUrls": screenshots,
-                        "trackViewUrl": (
-                            detail.get("url")
-                            or f"https://play.google.com/store/apps/details?id={app_id}"
-                        ),
+                        "trackViewUrl": track_url,
                         "metaAdLibraryUrl": ad_links["metaAdLibraryUrl"],
                         "googleAdsTransparencyUrl": ad_links["googleAdsTransparencyUrl"],
                     }
                 )
+
+                # Collect into New & Rising pool if launched within <= 180 days
+                if rel_iso and age_days is not None and age_days <= NEW_AND_RISING_MAX_AGE_DAYS:
+                    gp_new_candidates.append(
+                        {
+                            "store": "google_play",
+                            "id": app_id,
+                            "name": name,
+                            "developer": seller,
+                            "genre": genre_key,
+                            "country": cc,
+                            "chart": "notable",
+                            "rank": rank_idx,
+                            "icon": icon,
+                            "releaseDate": rel_iso,
+                            "ageDays": age_days,
+                            "averageUserRating": rating,
+                            "userRatingCount": rating_count,
+                            "version": detail.get("version"),
+                            "currentVersionReleaseDate": updated_iso,
+                            "formattedPrice": formatted_price,
+                            "inAppProductPrice": iap_price,
+                            "installs": installs,
+                            "description": detail.get("description") or base.get("description"),
+                            "screenshots": screenshots[:MAX_NEW_RISING_SCREENSHOTS],
+                            "appStoreUrl": None,
+                            "googlePlayUrl": track_url,
+                        }
+                    )
+
             store_data[cc][genre_key] = enriched_list
 
-    return store_data
+    return store_data, gp_new_candidates
+
+
+# ---------------------------------------------------------------------------
+# New & Rising Breakout Aggregator (<= 180 days)
+# ---------------------------------------------------------------------------
+def build_new_and_rising(
+    ios_candidates: list[dict[str, Any]],
+    gp_candidates: list[dict[str, Any]],
+    gp_store_data: dict[str, Any],
+    watchlist_data: list[dict[str, Any]],
+    prev_indexes: dict[str, Any],
+) -> list[dict[str, Any]]:
+    # Build USD IAP & Installs cross-reference maps from US Google Play & Watchlist
+    us_gp_by_id: dict[str, dict[str, Any]] = {}
+    us_gp_by_key: dict[str, dict[str, Any]] = {}
+    for g_items in gp_store_data.get("us", {}).values():
+        for entry in g_items or []:
+            eid = entry.get("id")
+            if eid:
+                us_gp_by_id[eid] = entry
+            ck = build_cross_store_key(entry.get("name", ""), entry.get("sellerName", ""))
+            if ck and ck not in us_gp_by_key:
+                us_gp_by_key[ck] = entry
+
+    wl_by_ios: dict[str, dict[str, Any]] = {}
+    wl_by_android: dict[str, dict[str, Any]] = {}
+    for wl in watchlist_data:
+        if wl.get("iosId"):
+            wl_by_ios[str(wl["iosId"])] = wl
+        if wl.get("androidId"):
+            wl_by_android[str(wl["androidId"])] = wl
+
+    # Merge records using stable store IDs first, then cross-store (baseTitle, publisher)
+    groups: list[dict[str, Any]] = []
+    ios_id_to_idx: dict[str, int] = {}
+    gp_id_to_idx: dict[str, int] = {}
+    cross_key_to_idx: dict[str, int] = {}
+
+    all_raw = ios_candidates + gp_candidates
+
+    for raw in all_raw:
+        store = raw["store"]
+        rid = str(raw["id"]).strip()
+        ck = build_cross_store_key(raw["name"], raw["developer"])
+
+        # Also check watchlist linkage so cross-store watchlist hits merge cleanly
+        wl = wl_by_ios.get(rid) if store == "app_store" else wl_by_android.get(rid)
+
+        group_idx: int | None = None
+        if store == "app_store" and rid in ios_id_to_idx:
+            group_idx = ios_id_to_idx[rid]
+        elif store == "google_play" and rid in gp_id_to_idx:
+            group_idx = gp_id_to_idx[rid]
+        elif wl:
+            if wl.get("iosId") and str(wl["iosId"]) in ios_id_to_idx:
+                group_idx = ios_id_to_idx[str(wl["iosId"])]
+            elif wl.get("androidId") and str(wl["androidId"]) in gp_id_to_idx:
+                group_idx = gp_id_to_idx[str(wl["androidId"])]
+        if group_idx is None and ck and ck in cross_key_to_idx:
+            group_idx = cross_key_to_idx[ck]
+
+        if group_idx is None:
+            group_idx = len(groups)
+            groups.append(
+                {
+                    "iosId": rid if store == "app_store" else None,
+                    "gpId": rid if store == "google_play" else None,
+                    "stores": {store},
+                    "name": raw["name"],
+                    "nameCountryPriority": COUNTRY_PRIORITY.get(raw["country"], 99),
+                    "developer": raw["developer"],
+                    "genre": raw["genre"],
+                    "icon": raw["icon"],
+                    "releaseDate": raw["releaseDate"],
+                    "ageDays": raw["ageDays"],
+                    "bestRank": raw["rank"],
+                    "bestRankCountry": raw["country"],
+                    "bestRankChart": raw["chart"],
+                    "markets": {raw["country"]},
+                    "averageUserRating": raw["averageUserRating"],
+                    "userRatingCount": raw["userRatingCount"],
+                    "ratingCountryPriority": COUNTRY_PRIORITY.get(raw["country"], 99)
+                    if raw["userRatingCount"] is not None
+                    else 999,
+                    "installs": raw["installs"],
+                    "inAppProductPrice": raw["inAppProductPrice"],
+                    "iapCountryPriority": COUNTRY_PRIORITY.get(raw["country"], 99)
+                    if raw["inAppProductPrice"]
+                    else 999,
+                    "version": raw["version"],
+                    "currentVersionReleaseDate": raw["currentVersionReleaseDate"],
+                    "description": raw["description"],
+                    "descCountryPriority": COUNTRY_PRIORITY.get(raw["country"], 99)
+                    if raw["description"]
+                    else 999,
+                    "screenshots": list(raw["screenshots"] or []),
+                    "appStoreUrl": raw["appStoreUrl"],
+                    "googlePlayUrl": raw["googlePlayUrl"],
+                    "hasTopGrossing": raw["chart"] == "top_grossing",
+                    "crossKey": ck,
+                }
+            )
+        else:
+            g = groups[group_idx]
+            g["stores"].add(store)
+            g["markets"].add(raw["country"])
+            if store == "app_store" and not g["iosId"]:
+                g["iosId"] = rid
+            if store == "google_play" and not g["gpId"]:
+                g["gpId"] = rid
+            if raw["chart"] == "top_grossing":
+                g["hasTopGrossing"] = True
+
+            # Prefer US/GB English name, developer, icon, description, screenshots
+            cc_prio = COUNTRY_PRIORITY.get(raw["country"], 99)
+            if cc_prio < g["nameCountryPriority"] and raw["name"]:
+                g["name"] = raw["name"]
+                g["developer"] = raw["developer"] or g["developer"]
+                g["nameCountryPriority"] = cc_prio
+                if raw["icon"]:
+                    g["icon"] = raw["icon"]
+                if raw["screenshots"]:
+                    g["screenshots"] = list(raw["screenshots"])
+            elif not g["icon"] and raw["icon"]:
+                g["icon"] = raw["icon"]
+            elif not g["screenshots"] and raw["screenshots"]:
+                g["screenshots"] = list(raw["screenshots"])
+
+            if raw["description"] and cc_prio < g["descCountryPriority"]:
+                g["description"] = raw["description"]
+                g["descCountryPriority"] = cc_prio
+
+            # Best rank (tie-break by country priority & top_grossing preference)
+            if (raw["rank"] < g["bestRank"]) or (
+                raw["rank"] == g["bestRank"]
+                and cc_prio < COUNTRY_PRIORITY.get(g["bestRankCountry"], 99)
+            ):
+                g["bestRank"] = raw["rank"]
+                g["bestRankCountry"] = raw["country"]
+                g["bestRankChart"] = raw["chart"]
+                g["genre"] = raw["genre"]
+
+            # Keep earliest valid launch date if cross-store
+            if raw["ageDays"] > g["ageDays"]:
+                g["releaseDate"] = raw["releaseDate"]
+                g["ageDays"] = raw["ageDays"]
+
+            # Prefer largest rating count (or US rating count when comparable)
+            rc = raw["userRatingCount"]
+            if rc is not None:
+                cur_rc = g["userRatingCount"]
+                if cur_rc is None or rc > cur_rc:
+                    g["userRatingCount"] = rc
+                    g["averageUserRating"] = raw["averageUserRating"]
+                    g["ratingCountryPriority"] = cc_prio
+
+            if raw["installs"] and not g["installs"]:
+                g["installs"] = raw["installs"]
+
+            # Prioritize US USD IAP price
+            if raw["inAppProductPrice"] and cc_prio < g["iapCountryPriority"]:
+                g["inAppProductPrice"] = raw["inAppProductPrice"]
+                g["iapCountryPriority"] = cc_prio
+
+            if raw["version"] and not g["version"]:
+                g["version"] = raw["version"]
+            if raw["currentVersionReleaseDate"] and (
+                not g["currentVersionReleaseDate"]
+                or raw["currentVersionReleaseDate"] > g["currentVersionReleaseDate"]
+            ):
+                g["currentVersionReleaseDate"] = raw["currentVersionReleaseDate"]
+
+            if raw["appStoreUrl"] and (not g["appStoreUrl"] or cc_prio == 0):
+                g["appStoreUrl"] = raw["appStoreUrl"]
+            if raw["googlePlayUrl"] and (not g["googlePlayUrl"] or cc_prio == 0):
+                g["googlePlayUrl"] = raw["googlePlayUrl"]
+            if ck and not g["crossKey"]:
+                g["crossKey"] = ck
+
+        # Update lookup indices
+        if store == "app_store":
+            ios_id_to_idx[rid] = group_idx
+        else:
+            gp_id_to_idx[rid] = group_idx
+        if ck:
+            cross_key_to_idx[ck] = group_idx
+
+    # Finalize records, enrich USD IAP / deltas / breakoutScore
+    has_prev_nar = prev_indexes["hasPrevNewRising"]
+    prev_by_id = prev_indexes["newAndRisingById"]
+    prev_by_key = prev_indexes["newAndRisingByKey"]
+
+    final_items: list[dict[str, Any]] = []
+    for g in groups:
+        # Cross-check US Google Play or Watchlist for USD IAP & installs if still missing or non-USD
+        wl = (
+            wl_by_ios.get(g["iosId"])
+            if g["iosId"]
+            else (wl_by_android.get(g["gpId"]) if g["gpId"] else None)
+        )
+        us_gp = (
+            us_gp_by_id.get(g["gpId"])
+            if g["gpId"]
+            else (us_gp_by_key.get(g["crossKey"]) if g["crossKey"] else None)
+        )
+
+        if wl and (wl.get("android") or {}).get("inAppProductPrice"):
+            g["inAppProductPrice"] = wl["android"]["inAppProductPrice"]
+            if not g["installs"]:
+                g["installs"] = wl["android"].get("installs")
+            if not g["googlePlayUrl"]:
+                g["googlePlayUrl"] = wl["android"].get("trackViewUrl")
+        elif us_gp:
+            if us_gp.get("inAppProductPrice"):
+                g["inAppProductPrice"] = us_gp["inAppProductPrice"]
+            if not g["installs"] and us_gp.get("installs"):
+                g["installs"] = us_gp["installs"]
+            if not g["googlePlayUrl"] and us_gp.get("trackViewUrl"):
+                g["googlePlayUrl"] = us_gp["trackViewUrl"]
+
+        primary_id = g["iosId"] or g["gpId"] or ""
+        store_label = (
+            "both"
+            if len(g["stores"]) > 1
+            else ("app_store" if "app_store" in g["stores"] else "google_play")
+        )
+        markets_sorted = [cc for cc in COUNTRIES if cc in g["markets"]]
+        market_count = len(markets_sorted)
+        age_days = int(g["ageDays"])
+        rating_count = g["userRatingCount"]
+        ratings_per_day = (
+            round(rating_count / max(age_days, 1), 2) if rating_count is not None else 0.0
+        )
+
+        # Delta vs previous snapshot's newAndRising
+        rank_delta: int | None = None
+        rating_delta: int | None = None
+        is_new = False
+        if has_prev_nar:
+            prev_rec = prev_by_id.get(primary_id) or (
+                prev_by_key.get(g["crossKey"]) if g["crossKey"] else None
+            )
+            if prev_rec is None:
+                is_new = True
+            else:
+                prev_rank, prev_rc = prev_rec
+                if prev_rank is not None:
+                    rank_delta = prev_rank - g["bestRank"]
+                if rating_count is not None and prev_rc is not None:
+                    rating_delta = rating_count - prev_rc
+
+        # Transparent Breakout Score
+        rank_pts = max(0.0, (101 - min(g["bestRank"], 100)) / 100.0) * 35.0
+        velocity_pts = min(35.0, math.log1p(max(ratings_per_day, 0.0)) * 6.5)
+        market_pts = market_count * 6.0
+        freshness_bonus = 10.0 if age_days <= 30 else (6.0 if age_days <= 60 else 0.0)
+        momentum_bonus = (
+            min(12.0, rank_delta * 1.5)
+            if (rank_delta is not None and rank_delta > 0)
+            else (5.0 if is_new else 0.0)
+        )
+        grossing_bonus = 5.0 if g["hasTopGrossing"] else 0.0
+        breakout_score = round(
+            rank_pts
+            + velocity_pts
+            + market_pts
+            + freshness_bonus
+            + momentum_bonus
+            + grossing_bonus,
+            2,
+        )
+
+        links = build_ad_links(g["name"])
+        final_items.append(
+            {
+                "id": primary_id,
+                "name": g["name"],
+                "developer": g["developer"],
+                "store": store_label,
+                "genre": g["genre"],
+                "icon": g["icon"],
+                "releaseDate": g["releaseDate"],
+                "ageDays": age_days,
+                "bestRank": g["bestRank"],
+                "bestRankCountry": g["bestRankCountry"],
+                "bestRankChart": g["bestRankChart"],
+                "rankDelta": rank_delta,
+                "isNew": is_new,
+                "markets": markets_sorted,
+                "marketCount": market_count,
+                "averageUserRating": g["averageUserRating"],
+                "userRatingCount": rating_count,
+                "ratingDelta": rating_delta,
+                "ratingsPerDay": ratings_per_day,
+                "installs": g["installs"],
+                "inAppProductPrice": g["inAppProductPrice"],
+                "version": g["version"],
+                "currentVersionReleaseDate": g["currentVersionReleaseDate"],
+                "descriptionSnippet": make_description_snippet(g["description"]),
+                "screenshots": g["screenshots"][:MAX_NEW_RISING_SCREENSHOTS],
+                "storeUrls": {
+                    "appStore": g["appStoreUrl"],
+                    "googlePlay": g["googlePlayUrl"],
+                },
+                "adLinks": {
+                    "meta": links["metaAdLibraryUrl"],
+                    "google": links["googleAdsTransparencyUrl"],
+                    "tiktok": links["tiktokAdLibraryUrl"],
+                },
+                "breakoutScore": breakout_score,
+            }
+        )
+
+    final_items.sort(
+        key=lambda x: (
+            x["breakoutScore"],
+            x["ratingsPerDay"],
+            -x["bestRank"],
+        ),
+        reverse=True,
+    )
+    return final_items[:NEW_AND_RISING_LIMIT]
 
 
 # ---------------------------------------------------------------------------
@@ -734,6 +1267,7 @@ def fetch_gp_low_star_reviews(
 def fetch_watchlist(
     session: requests.Session,
     prev_indexes: dict[str, Any],
+    snapshot_date: date,
     errors: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     if not WATCHLIST_PATH.exists():
@@ -813,6 +1347,7 @@ def fetch_watchlist(
                 formatted_price = (
                     "Free" if is_free or not price_val else f"{price_val} {currency}".strip()
                 )
+                rel_iso = parse_release_date_iso(gp_detail.get("released"))
                 android_block = {
                     "id": android_id,
                     "name": gp_detail.get("title") or name,
@@ -821,7 +1356,8 @@ def fetch_watchlist(
                     "version": gp_detail.get("version"),
                     "currentVersionReleaseDate": unix_to_iso(gp_detail.get("updated")),
                     "lastUpdatedOn": gp_detail.get("lastUpdatedOn"),
-                    "releaseDate": gp_detail.get("released"),
+                    "releaseDate": rel_iso or gp_detail.get("released"),
+                    "ageDays": compute_age_days(rel_iso, snapshot_date),
                     "releaseNotes": truncate_text(gp_detail.get("recentChanges")),
                     "averageUserRating": safe_round(gp_detail.get("score"), 2),
                     "userRatingCount": gp_rating_count,
@@ -924,6 +1460,11 @@ def build_stats(payload: dict[str, Any]) -> dict[str, Any]:
         if w.get("ios") and w.get("android") and len(w.get("lowStarReviews", [])) >= 5
     )
 
+    nar = payload.get("newAndRising", [])
+    age_le_30 = sum(1 for x in nar if x["ageDays"] <= 30)
+    age_le_90 = sum(1 for x in nar if x["ageDays"] <= 90)
+    age_le_180 = len(nar)
+
     return {
         "appleAppStore": {"totalEntries": ios_total, "byCountryGenre": ios_counts},
         "googlePlay": {"totalEntries": gp_total, "byCountryGenre": gp_counts},
@@ -932,12 +1473,28 @@ def build_stats(payload: dict[str, Any]) -> dict[str, Any]:
             "completeWithReviews": wl_complete,
             "totalLowStarReviews": sum(len(w.get("lowStarReviews", [])) for w in wl_items),
         },
+        "newAndRising": {
+            "total": age_le_180,
+            "ageLe30": age_le_30,
+            "ageLe90": age_le_90,
+            "ageLe180": age_le_180,
+            "byStore": {
+                "app_store": sum(1 for x in nar if x["store"] == "app_store"),
+                "google_play": sum(1 for x in nar if x["store"] == "google_play"),
+                "both": sum(1 for x in nar if x["store"] == "both"),
+            },
+            "byGenre": {
+                g: sum(1 for x in nar if x["genre"] == g) for g in ("puzzle", "board", "word")
+            },
+        },
     }
 
 
 def main() -> int:
     start_ts = time.time()
-    today_str = datetime.now().strftime("%Y-%m-%d")
+    now_local = datetime.now()
+    today_str = now_local.strftime("%Y-%m-%d")
+    snapshot_date = now_local.date()
     generated_at = datetime.now(timezone.utc).isoformat()
 
     HISTORY_DIR.mkdir(parents=True, exist_ok=True)
@@ -954,21 +1511,38 @@ def main() -> int:
     session = requests.Session()
     session.headers.update(HTTP_HEADERS)
 
-    ios_data = fetch_apple_app_store(session, prev_indexes, errors)
-    gp_data = fetch_google_play(prev_indexes, errors)
-    watchlist_data = fetch_watchlist(session, prev_indexes, errors)
+    ios_data, ios_new_candidates = fetch_apple_app_store(
+        session, prev_indexes, snapshot_date, errors
+    )
+    gp_data, gp_new_candidates = fetch_google_play(prev_indexes, snapshot_date, errors)
+    watchlist_data = fetch_watchlist(session, prev_indexes, snapshot_date, errors)
+
+    print(
+        f"[New & Rising] Raw candidates (<= {NEW_AND_RISING_MAX_AGE_DAYS}d): "
+        f"iOS={len(ios_new_candidates)}, Google Play={len(gp_new_candidates)}"
+    )
+    new_and_rising = build_new_and_rising(
+        ios_new_candidates,
+        gp_new_candidates,
+        gp_data,
+        watchlist_data,
+        prev_indexes,
+    )
 
     elapsed = round(time.time() - start_ts, 2)
     payload: dict[str, Any] = {
         "meta": {
             "project": "PuzzleRadar",
-            "schemaVersion": "1.0.0",
+            "schemaVersion": "1.1.0",
             "snapshotDate": today_str,
             "generatedAt": generated_at,
             "previousSnapshotDate": prev_date,
             "countries": COUNTRIES,
             "iosGenres": {k: v["id"] for k, v in IOS_GENRES.items()},
             "googlePlayGenres": {k: v["genreId"] for k, v in GP_GENRES.items()},
+            "iosRssScanLimit": IOS_RSS_SCAN_LIMIT,
+            "iosChartStoreLimit": IOS_CHART_STORE_LIMIT,
+            "newAndRisingMaxAgeDays": NEW_AND_RISING_MAX_AGE_DAYS,
             "durationSeconds": elapsed,
             "errorCount": len(errors),
             "errors": errors,
@@ -978,6 +1552,7 @@ def main() -> int:
             "googlePlay": gp_data,
         },
         "watchlist": watchlist_data,
+        "newAndRising": new_and_rising,
     }
     payload["meta"]["stats"] = build_stats(payload)
 

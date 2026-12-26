@@ -33,6 +33,18 @@ export interface MarketMeta {
       completeWithReviews: number;
       totalLowStarReviews: number;
     };
+    newAndRising?: {
+      total: number;
+      ageLe30: number;
+      ageLe90: number;
+      ageLe180: number;
+      byStore: {
+        app_store: number;
+        google_play: number;
+        both: number;
+      };
+      byGenre: Record<GenreKey, number>;
+    };
   };
 }
 
@@ -172,6 +184,44 @@ export interface WatchlistGame {
   summary: WatchlistSummary;
 }
 
+export interface NewAndRisingItem {
+  id: string;
+  name: string;
+  developer: string;
+  store: 'app_store' | 'google_play' | 'both';
+  genre: GenreKey;
+  icon: string | null;
+  releaseDate: string;
+  ageDays: number;
+  bestRank: number;
+  bestRankCountry: CountryCode;
+  bestRankChart: 'top_free' | 'top_grossing' | 'notable';
+  rankDelta: number | null;
+  isNew: boolean;
+  markets: CountryCode[];
+  marketCount: number;
+  averageUserRating: number | null;
+  userRatingCount: number | null;
+  ratingDelta: number | null;
+  ratingsPerDay: number;
+  installs: string | null;
+  inAppProductPrice: string | null;
+  version: string | null;
+  currentVersionReleaseDate: string | null;
+  descriptionSnippet: string | null;
+  screenshots: string[];
+  storeUrls: {
+    appStore: string | null;
+    googlePlay: string | null;
+  };
+  adLinks: {
+    meta: string;
+    google: string;
+    tiktok: string;
+  };
+  breakoutScore: number;
+}
+
 export interface MarketPayload {
   meta: MarketMeta;
   stores: {
@@ -182,6 +232,7 @@ export interface MarketPayload {
     googlePlay: Record<CountryCode, Record<GenreKey, GooglePlayChartEntry[]>>;
   };
   watchlist: WatchlistGame[];
+  newAndRising?: NewAndRisingItem[];
 }
 
 export interface SelectedGameDetail {
@@ -225,6 +276,13 @@ export interface SelectedGameDetail {
   } | null;
   niche?: string;
   notes?: string;
+  // Optional New & Rising breakout fields
+  releaseDate?: string | null;
+  ageDays?: number | null;
+  ratingsPerDay?: number | null;
+  descriptionSnippet?: string | null;
+  markets?: CountryCode[];
+  breakoutScore?: number | null;
 }
 
 export interface CrossMarketLeader {

@@ -3,6 +3,7 @@ import {
   Activity,
   AlertCircle,
   CalendarDays,
+  Flame,
   Info,
   Lightbulb,
   Radar,
@@ -15,16 +16,18 @@ import { DataNotesModal } from './components/DataNotesModal';
 import { GameDetailDrawer } from './components/GameDetailDrawer';
 import { InsightsTab } from './components/InsightsTab';
 import { MarketPulseTab } from './components/MarketPulseTab';
+import { NewAndRisingTab } from './components/NewAndRisingTab';
 import { TopChartsTab } from './components/TopChartsTab';
 import { WatchlistTab } from './components/WatchlistTab';
 import { formatDateShort } from './utils/marketHelpers';
 
-type TabKey = 'pulse' | 'charts' | 'watchlist' | 'insights';
+type TabKey = 'pulse' | 'rising' | 'charts' | 'watchlist' | 'insights';
 
 const TABS: Array<{ key: TabKey; label: string; icon: typeof Activity }> = [
   { key: 'pulse', label: 'Market Pulse', icon: Activity },
+  { key: 'rising', label: 'New & Rising', icon: Flame },
   { key: 'charts', label: 'Top Charts', icon: Trophy },
-  { key: 'watchlist', label: 'Competitor Watchlist', icon: ShieldCheck },
+  { key: 'watchlist', label: 'Watchlist', icon: ShieldCheck },
   { key: 'insights', label: 'Insights', icon: Lightbulb },
 ];
 
@@ -211,6 +214,9 @@ export default function App() {
                 onSelectGame={setSelectedGame}
                 onNavigateTab={(t) => setActiveTab(t)}
               />
+            )}
+            {activeTab === 'rising' && (
+              <NewAndRisingTab data={data} onSelectGame={setSelectedGame} />
             )}
             {activeTab === 'charts' && (
               <TopChartsTab data={data} onSelectGame={setSelectedGame} />
