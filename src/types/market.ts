@@ -45,6 +45,14 @@ export interface MarketMeta {
       };
       byGenre: Record<GenreKey, number>;
     };
+    newAndStruggling?: {
+      total: number;
+      byStore: {
+        app_store: number;
+        google_play: number;
+      };
+      byGenre: Record<GenreKey, number>;
+    };
   };
 }
 
@@ -222,6 +230,39 @@ export interface NewAndRisingItem {
   breakoutScore: number;
 }
 
+export interface NewAndStrugglingItem {
+  id: string;
+  name: string;
+  developer: string;
+  store: 'app_store' | 'google_play';
+  genre: GenreKey;
+  icon: string | null;
+  releaseDate: string;
+  ageDays: number;
+  averageUserRating: number | null;
+  userRatingCount: number;
+  ratingsPerDay: number;
+  installs: string | null;
+  inAppProductPrice: string | null;
+  version: string | null;
+  currentVersionReleaseDate: string | null;
+  daysSinceLastUpdate: number | null;
+  descriptionSnippet: string | null;
+  screenshots: string[];
+  screenshotCount: number;
+  hasIap: boolean;
+  storeUrls: {
+    appStore: string | null;
+    googlePlay: string | null;
+  };
+  adLinks: {
+    meta: string;
+    google: string;
+    tiktok: string;
+  };
+  struggleSignals: string[];
+}
+
 export interface MarketPayload {
   meta: MarketMeta;
   stores: {
@@ -233,6 +274,7 @@ export interface MarketPayload {
   };
   watchlist: WatchlistGame[];
   newAndRising?: NewAndRisingItem[];
+  newAndStruggling?: NewAndStrugglingItem[];
 }
 
 export interface SelectedGameDetail {
@@ -276,13 +318,15 @@ export interface SelectedGameDetail {
   } | null;
   niche?: string;
   notes?: string;
-  // Optional New & Rising breakout fields
+  // Optional New & Rising / New & Struggling fields
   releaseDate?: string | null;
   ageDays?: number | null;
   ratingsPerDay?: number | null;
   descriptionSnippet?: string | null;
   markets?: CountryCode[];
   breakoutScore?: number | null;
+  struggleSignals?: string[];
+  daysSinceLastUpdate?: number | null;
 }
 
 export interface CrossMarketLeader {

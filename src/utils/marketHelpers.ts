@@ -7,6 +7,7 @@ import type {
   IosChartKey,
   MarketPayload,
   NewAndRisingItem,
+  NewAndStrugglingItem,
   SelectedGameDetail,
   WatchlistGame,
 } from '../types/market';
@@ -330,6 +331,46 @@ export function newAndRisingToDetail(item: NewAndRisingItem): SelectedGameDetail
     descriptionSnippet: item.descriptionSnippet,
     markets: item.markets,
     breakoutScore: item.breakoutScore,
+  };
+}
+
+export function newAndStrugglingToDetail(item: NewAndStrugglingItem): SelectedGameDetail {
+  const storePrefix = item.store === 'app_store' ? 'App Store' : 'Google Play';
+
+  return {
+    id: item.id,
+    name: item.name,
+    sellerName: item.developer || 'Unknown Publisher',
+    icon: item.icon,
+    storeLabel: `${storePrefix} · Struggling Control`,
+    countryLabel: 'US (United States)',
+    genreLabel: GENRE_META[item.genre].label,
+    rank: null,
+    rankDelta: null,
+    averageUserRating:
+      item.averageUserRating !== null && item.averageUserRating > 0
+        ? item.averageUserRating
+        : null,
+    userRatingCount: item.userRatingCount,
+    ratingDelta: null,
+    version: item.version,
+    currentVersionReleaseDate: item.currentVersionReleaseDate,
+    releaseNotes: null,
+    formattedPrice: 'Free',
+    inAppProductPrice: item.inAppProductPrice,
+    installs: item.installs,
+    containsAds: null,
+    screenshotUrls: item.screenshots || [],
+    appStoreUrl: item.storeUrls.appStore,
+    googlePlayUrl: item.storeUrls.googlePlay,
+    metaAdLibraryUrl: item.adLinks.meta,
+    googleAdsTransparencyUrl: item.adLinks.google,
+    releaseDate: item.releaseDate,
+    ageDays: item.ageDays,
+    ratingsPerDay: item.ratingsPerDay,
+    descriptionSnippet: item.descriptionSnippet,
+    struggleSignals: item.struggleSignals,
+    daysSinceLastUpdate: item.daysSinceLastUpdate,
   };
 }
 

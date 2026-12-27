@@ -85,6 +85,53 @@ MAX_DESCRIPTION_SNIPPET_LEN = 280
 NEW_AND_RISING_MAX_AGE_DAYS = 180
 NEW_AND_RISING_LIMIT = 60
 
+STRUGGLING_MIN_AGE_DAYS = 14
+STRUGGLING_MAX_AGE_DAYS = 180
+STRUGGLING_LIMIT = 40
+STRUGGLING_MAX_RATINGS_WEAK = 50
+STRUGGLING_MAX_RPD_WEAK = 0.8
+STRUGGLING_MAX_INSTALLS_WEAK = 50_000
+STRUGGLING_LOW_RATING_THRESHOLD = 3.8
+
+IOS_STRUGGLING_QUERIES = {
+    "puzzle": {
+        "genreId": "7012",
+        "terms": [
+            "tidy room",
+            "color sort",
+            "logic puzzle",
+            "bridges puzzle",
+            "nonogram",
+            "block puzzle",
+            "slice puzzle",
+        ],
+    },
+    "board": {
+        "genreId": "7004",
+        "terms": ["board puzzle", "ludo", "parking puzzle"],
+    },
+    "word": {
+        "genreId": "7019",
+        "terms": ["word puzzle", "hexa word", "word tiles"],
+    },
+}
+
+IOS_ALLOWED_GENRE_IDS = {"7012": "puzzle", "7004": "board", "7019": "word"}
+
+GP_STRUGGLING_QUERIES = [
+    "tidy room puzzle",
+    "color sort puzzle",
+    "logic grid puzzle",
+    "word puzzle new",
+    "board puzzle game",
+]
+GP_STRUGGLING_HITS_PER_QUERY = 18
+GP_ALLOWED_GENRE_IDS = {
+    "GAME_PUZZLE": "puzzle",
+    "GAME_BOARD": "board",
+    "GAME_WORD": "word",
+}
+
 HTTP_TIMEOUT = 15
 HTTP_HEADERS = {
     "User-Agent": (
@@ -249,6 +296,30 @@ def safe_int(val: Any) -> int | None:
         return int(val)
     except (TypeError, ValueError):
         return None
+
+
+def parse_installs_floor(installs: str | None) -> int | None:
+    """Parse Google Play installs string like '10,000+' or '500+' into integer floor."""
+    if not installs:
+        return None
+    digits = re.sub(r"[^0-9]", "", str(installs))
+    if not digits:
+        return None
+    try:
+        return int(digits)
+    except ValueError:
+        return None
+
+
+def format_installs_short(installs: str | None) -> str:
+    num = parse_installs_floor(installs)
+    if num is None:
+        return str(installs or "")
+    if num >= 1_000_000:
+        return f"{num // 1_000_000}M+"
+    if num >= 1_000:
+        return f"{num // 1_000}K+"
+    return f"{num}+"
 
 
 def fetch_json_with_retry(
@@ -498,9 +569,10 @@ def fetch_apple_app_store(
     prev_indexes: dict[str, Any],
     snapshot_date: date,
     errors: list[dict[str, Any]],
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+) -> tuple[dict[str, Any], list[dict[str, Any]], set[str]]:
     store_data: dict[str, Any] = {}
     ios_new_candidates: list[dict[str, Any]] = []
+    ios_top100_ids: set[str] = set()
     has_prev = prev_indexes["hasPrev"]
 
     for cc in COUNTRIES:
@@ -527,6 +599,7 @@ def fetch_apple_app_store(
                         parsed = parse_ios_rss_entry(raw_entry, rank_idx)
                         if parsed["id"]:
                             entries_parsed.append(parsed)
+                            ios_top100_ids.add(parsed["id"])
                             # Always lookup Top 30; for 31..100 lookup all unique IDs so
                             # releaseDate is 100% verified by Lookup API
                             lookup_ids_for_country.append(parsed["id"])
@@ -638,7 +711,7 @@ def fetch_apple_app_store(
 
             store_data[cc][genre_key][chart_key] = enriched_top30
 
-    return store_data, ios_new_candidates
+    return store_data, ios_new_candidates, ios_top100_ids
 
 
 # ---------------------------------------------------------------------------
@@ -1179,6 +1252,436 @@ def build_new_and_rising(
 
 
 # ---------------------------------------------------------------------------
+# New & Struggling Control Group (14..180 days, outside Top 100, weak traction)
+# ---------------------------------------------------------------------------
+def build_struggle_signals(
+    *,
+    store: str,
+    age_days: int,
+    rating_count: int,
+    ratings_per_day: float,
+    avg_rating: float | None,
+    installs: str | None,
+    days_since_update: int | None,
+    release_iso: str,
+    update_iso: str | None,
+    has_iap: bool,
+) -> list[str]:
+    signals: list[str] = ["Not in Top 100"]
+
+    if rating_count == 0:
+        if age_days >= 30:
+            signals.append("0 ratings after 30d+")
+        else:
+            signals.append("0 ratings")
+    elif ratings_per_day < 1.0:
+        signals.append("< 1 rating/day")
+
+    installs_floor = parse_installs_floor(installs)
+    if installs_floor is not None and installs_floor <= STRUGGLING_MAX_INSTALLS_WEAK:
+        signals.append(f"Low installs ({format_installs_short(installs)})")
+
+    if avg_rating is not None and 0 < avg_rating < STRUGGLING_LOW_RATING_THRESHOLD:
+        signals.append("Low rating (<3.8★)")
+
+    no_update = False
+    if update_iso and update_iso == release_iso and age_days >= 21:
+        no_update = True
+    elif (
+        days_since_update is not None
+        and age_days >= 21
+        and abs(days_since_update - age_days) <= 2
+    ):
+        no_update = True
+    if no_update:
+        signals.append("No update since launch")
+
+    if store == "google_play" and not has_iap:
+        signals.append("No IAP listed")
+
+    return signals
+
+
+def evaluate_struggling_candidate(
+    raw: dict[str, Any],
+    snapshot_date: date,
+    excluded_ids: set[str],
+    excluded_keys: set[str],
+) -> dict[str, Any] | None:
+    app_id = str(raw.get("id") or "").strip()
+    name = (raw.get("name") or "").strip()
+    developer = (raw.get("developer") or "").strip()
+    if not app_id or not name:
+        return None
+    if app_id in excluded_ids:
+        return None
+    ck = build_cross_store_key(name, developer)
+    if ck and ck in excluded_keys:
+        return None
+
+    rel_iso = parse_release_date_iso(raw.get("releaseDate"))
+    age_days = compute_age_days(rel_iso, snapshot_date)
+    if rel_iso is None or age_days is None:
+        return None
+    if age_days < STRUGGLING_MIN_AGE_DAYS or age_days > STRUGGLING_MAX_AGE_DAYS:
+        return None
+
+    icon = raw.get("icon")
+    all_screenshots = [s for s in (raw.get("screenshots") or []) if s]
+    if not icon or len(all_screenshots) < 1:
+        return None
+
+    store = raw["store"]
+    rating_count = safe_int(raw.get("userRatingCount"))
+    if rating_count is None:
+        rating_count = 0
+    avg_rating = safe_round(raw.get("averageUserRating"), 2)
+    ratings_per_day = round(rating_count / max(age_days, 1), 2)
+    installs = raw.get("installs")
+    installs_floor = parse_installs_floor(installs)
+
+    # Flop / struggling criteria:
+    # (1) Weak traction: ratingCount <= 50 OR ratingsPerDay < 0.8 (and GP installs <= 50,000+)
+    # (2) OR poor rating: 0 < avg_rating < 3.8
+    gp_installs_ok = (
+        store != "google_play"
+        or installs_floor is None
+        or installs_floor <= STRUGGLING_MAX_INSTALLS_WEAK
+    )
+    weak_traction = gp_installs_ok and (
+        rating_count <= STRUGGLING_MAX_RATINGS_WEAK
+        or ratings_per_day < STRUGGLING_MAX_RPD_WEAK
+    )
+    poor_rating = (
+        avg_rating is not None
+        and avg_rating > 0
+        and avg_rating < STRUGGLING_LOW_RATING_THRESHOLD
+    )
+    if not (weak_traction or poor_rating):
+        return None
+
+    cur_ver_raw = raw.get("currentVersionReleaseDate")
+    update_iso = parse_release_date_iso(cur_ver_raw)
+    days_since_update = compute_age_days(update_iso, snapshot_date) if update_iso else None
+
+    has_iap = bool(raw.get("hasIap"))
+    signals = build_struggle_signals(
+        store=store,
+        age_days=age_days,
+        rating_count=rating_count,
+        ratings_per_day=ratings_per_day,
+        avg_rating=avg_rating,
+        installs=installs,
+        days_since_update=days_since_update,
+        release_iso=rel_iso,
+        update_iso=update_iso,
+        has_iap=has_iap,
+    )
+
+    links = build_ad_links(name)
+    return {
+        "id": app_id,
+        "name": name,
+        "developer": developer,
+        "store": store,
+        "genre": raw["genre"],
+        "icon": icon,
+        "releaseDate": rel_iso,
+        "ageDays": age_days,
+        "averageUserRating": avg_rating,
+        "userRatingCount": rating_count,
+        "ratingsPerDay": ratings_per_day,
+        "installs": installs,
+        "inAppProductPrice": raw.get("inAppProductPrice"),
+        "version": raw.get("version"),
+        "currentVersionReleaseDate": cur_ver_raw,
+        "daysSinceLastUpdate": days_since_update,
+        "descriptionSnippet": make_description_snippet(raw.get("description")),
+        "screenshots": all_screenshots[:MAX_NEW_RISING_SCREENSHOTS],
+        "screenshotCount": len(all_screenshots),
+        "hasIap": has_iap,
+        "storeUrls": {
+            "appStore": raw.get("appStoreUrl"),
+            "googlePlay": raw.get("googlePlayUrl"),
+        },
+        "adLinks": {
+            "meta": links["metaAdLibraryUrl"],
+            "google": links["googleAdsTransparencyUrl"],
+            "tiktok": links["tiktokAdLibraryUrl"],
+        },
+        "struggleSignals": signals,
+        "_crossKey": ck,
+    }
+
+
+def fetch_ios_struggling_candidates(
+    session: requests.Session,
+    errors: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    candidates: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    print("[iOS Struggling] Searching Apple iTunes Search API for control group ...")
+    for genre_key, cfg in IOS_STRUGGLING_QUERIES.items():
+        genre_id = cfg["genreId"]
+        for term in cfg["terms"]:
+            url = "https://itunes.apple.com/search"
+            params = {
+                "term": term,
+                "country": "us",
+                "entity": "software",
+                "genreId": genre_id,
+                "limit": 50,
+            }
+            try:
+                payload = fetch_json_with_retry(session, url, params=params)
+                for item in payload.get("results", []):
+                    tid = str(item.get("trackId", "")).strip()
+                    if not tid or tid in seen_ids:
+                        continue
+                    if (item.get("primaryGenreName") or "").strip() != "Games":
+                        continue
+                    g_ids = [str(g) for g in (item.get("genreIds") or [])]
+                    matched_genre = None
+                    if genre_id in g_ids:
+                        matched_genre = genre_key
+                    else:
+                        for gid in g_ids:
+                            if gid in IOS_ALLOWED_GENRE_IDS:
+                                matched_genre = IOS_ALLOWED_GENRE_IDS[gid]
+                                break
+                    if not matched_genre:
+                        continue
+
+                    seen_ids.add(tid)
+                    screenshots = item.get("screenshotUrls") or []
+                    if not isinstance(screenshots, list):
+                        screenshots = []
+                    candidates.append(
+                        {
+                            "store": "app_store",
+                            "id": tid,
+                            "name": item.get("trackName") or "",
+                            "developer": item.get("sellerName") or item.get("artistName") or "",
+                            "genre": matched_genre,
+                            "icon": item.get("artworkUrl512") or item.get("artworkUrl100"),
+                            "releaseDate": item.get("releaseDate"),
+                            "averageUserRating": item.get("averageUserRating"),
+                            "userRatingCount": item.get("userRatingCount"),
+                            "installs": None,
+                            "inAppProductPrice": None,
+                            "hasIap": False,
+                            "version": item.get("version"),
+                            "currentVersionReleaseDate": item.get("currentVersionReleaseDate"),
+                            "description": item.get("description"),
+                            "screenshots": screenshots,
+                            "appStoreUrl": item.get("trackViewUrl"),
+                            "googlePlayUrl": None,
+                        }
+                    )
+            except Exception as exc:
+                errors.append(
+                    {
+                        "store": "appleAppStore",
+                        "stage": "struggling_search",
+                        "genre": genre_key,
+                        "term": term,
+                        "error": str(exc),
+                    }
+                )
+            time.sleep(0.15)
+
+    return candidates
+
+
+def fetch_gp_struggling_candidates(
+    excluded_ids: set[str],
+    errors: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    print("[Google Play Struggling] Searching Google Play for control group ...")
+    unique_ids: list[str] = []
+    seen: set[str] = set()
+
+    for query in GP_STRUGGLING_QUERIES:
+        try:
+            hits = call_with_retry(
+                gps.search,
+                query,
+                lang="en",
+                country="us",
+                n_hits=GP_STRUGGLING_HITS_PER_QUERY,
+            )
+            for hit in hits or []:
+                aid = (hit.get("appId") or "").strip()
+                if not aid or aid in seen or aid in excluded_ids:
+                    continue
+                seen.add(aid)
+                unique_ids.append(aid)
+        except Exception as exc:
+            errors.append(
+                {
+                    "store": "googlePlay",
+                    "stage": "struggling_search",
+                    "query": query,
+                    "error": str(exc),
+                }
+            )
+        time.sleep(0.2)
+
+    candidates: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=GP_MAX_WORKERS) as executor:
+        future_to_id = {
+            executor.submit(fetch_gp_app_detail, aid, "us"): aid for aid in unique_ids
+        }
+        for future in as_completed(future_to_id):
+            aid = future_to_id[future]
+            try:
+                detail = future.result()
+                if not detail:
+                    continue
+                genre_id = (detail.get("genreId") or "").strip()
+                mapped_genre = GP_ALLOWED_GENRE_IDS.get(genre_id)
+                if not mapped_genre:
+                    continue
+                screenshots = detail.get("screenshots") or []
+                if not isinstance(screenshots, list):
+                    screenshots = []
+                iap_price = detail.get("inAppProductPrice")
+                offers_iap = bool(detail.get("offersIAP") or iap_price)
+                candidates.append(
+                    {
+                        "store": "google_play",
+                        "id": aid,
+                        "name": detail.get("title") or aid,
+                        "developer": detail.get("developer") or "",
+                        "genre": mapped_genre,
+                        "icon": detail.get("icon"),
+                        "releaseDate": detail.get("released"),
+                        "averageUserRating": detail.get("score"),
+                        "userRatingCount": detail.get("ratings"),
+                        "installs": detail.get("installs"),
+                        "inAppProductPrice": iap_price,
+                        "hasIap": offers_iap,
+                        "version": detail.get("version"),
+                        "currentVersionReleaseDate": unix_to_iso(detail.get("updated")),
+                        "description": detail.get("description"),
+                        "screenshots": screenshots,
+                        "appStoreUrl": None,
+                        "googlePlayUrl": detail.get("url")
+                        or f"https://play.google.com/store/apps/details?id={aid}",
+                    }
+                )
+            except Exception as exc:
+                errors.append(
+                    {
+                        "store": "googlePlay",
+                        "stage": "struggling_detail",
+                        "appId": aid,
+                        "error": str(exc),
+                    }
+                )
+
+    return candidates
+
+
+def build_new_and_struggling(
+    session: requests.Session,
+    snapshot_date: date,
+    ios_top100_ids: set[str],
+    new_and_rising: list[dict[str, Any]],
+    watchlist_data: list[dict[str, Any]],
+    errors: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    excluded_ids: set[str] = set(ios_top100_ids)
+    excluded_keys: set[str] = set()
+
+    for item in new_and_rising:
+        if item.get("id"):
+            excluded_ids.add(str(item["id"]).strip())
+        ck = build_cross_store_key(item.get("name", ""), item.get("developer", ""))
+        if ck:
+            excluded_keys.add(ck)
+
+    for wl in watchlist_data:
+        if wl.get("iosId"):
+            excluded_ids.add(str(wl["iosId"]).strip())
+        if wl.get("androidId"):
+            excluded_ids.add(str(wl["androidId"]).strip())
+        ck = build_cross_store_key(wl.get("name", ""), (wl.get("ios") or {}).get("sellerName") or "")
+        if ck:
+            excluded_keys.add(ck)
+
+    ios_raw = fetch_ios_struggling_candidates(session, errors)
+    gp_raw = fetch_gp_struggling_candidates(excluded_ids, errors)
+
+    print(
+        f"[New & Struggling] Raw search hits: iOS={len(ios_raw)}, Google Play={len(gp_raw)}"
+    )
+
+    evaluated: list[dict[str, Any]] = []
+    seen_store_ids: set[tuple[str, str]] = set()
+    seen_cross_keys: set[str] = set()
+
+    for raw in ios_raw + gp_raw:
+        item = evaluate_struggling_candidate(raw, snapshot_date, excluded_ids, excluded_keys)
+        if not item:
+            continue
+        pair = (item["store"], item["id"])
+        if pair in seen_store_ids:
+            continue
+        ck = item.pop("_crossKey", None)
+        if ck and ck in seen_cross_keys:
+            continue
+        seen_store_ids.add(pair)
+        if ck:
+            seen_cross_keys.add(ck)
+        evaluated.append(item)
+
+    # Rank each bucket by clarity of struggling evidence (more signals, mature age >= 30d, lower velocity)
+    def sort_key(x: dict[str, Any]) -> tuple[Any, ...]:
+        has_low_rating = 1 if (x["averageUserRating"] is not None and 0 < x["averageUserRating"] < STRUGGLING_LOW_RATING_THRESHOLD) else 0
+        mature = 1 if x["ageDays"] >= 30 else 0
+        return (
+            len(x["struggleSignals"]),
+            has_low_rating,
+            mature,
+            -x["ratingsPerDay"],
+            -x["userRatingCount"],
+            x["ageDays"],
+        )
+
+    buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    bucket_order = [
+        ("puzzle", "app_store"),
+        ("puzzle", "google_play"),
+        ("board", "app_store"),
+        ("board", "google_play"),
+        ("word", "app_store"),
+        ("word", "google_play"),
+    ]
+    for b in bucket_order:
+        buckets[b] = []
+    for item in evaluated:
+        buckets.setdefault((item["genre"], item["store"]), []).append(item)
+    for b_list in buckets.values():
+        b_list.sort(key=sort_key, reverse=True)
+
+    # Balanced round-robin across (genre, store) up to STRUGGLING_LIMIT
+    selected: list[dict[str, Any]] = []
+    while len(selected) < STRUGGLING_LIMIT:
+        progressed = False
+        for b in bucket_order:
+            if buckets[b] and len(selected) < STRUGGLING_LIMIT:
+                selected.append(buckets[b].pop(0))
+                progressed = True
+        if not progressed:
+            break
+
+    selected.sort(key=sort_key, reverse=True)
+    return selected
+
+
+# ---------------------------------------------------------------------------
 # Competitor Watchlist Scraper
 # ---------------------------------------------------------------------------
 def fetch_ios_low_star_reviews(
@@ -1465,6 +1968,8 @@ def build_stats(payload: dict[str, Any]) -> dict[str, Any]:
     age_le_90 = sum(1 for x in nar if x["ageDays"] <= 90)
     age_le_180 = len(nar)
 
+    nas = payload.get("newAndStruggling", [])
+
     return {
         "appleAppStore": {"totalEntries": ios_total, "byCountryGenre": ios_counts},
         "googlePlay": {"totalEntries": gp_total, "byCountryGenre": gp_counts},
@@ -1485,6 +1990,16 @@ def build_stats(payload: dict[str, Any]) -> dict[str, Any]:
             },
             "byGenre": {
                 g: sum(1 for x in nar if x["genre"] == g) for g in ("puzzle", "board", "word")
+            },
+        },
+        "newAndStruggling": {
+            "total": len(nas),
+            "byStore": {
+                "app_store": sum(1 for x in nas if x["store"] == "app_store"),
+                "google_play": sum(1 for x in nas if x["store"] == "google_play"),
+            },
+            "byGenre": {
+                g: sum(1 for x in nas if x["genre"] == g) for g in ("puzzle", "board", "word")
             },
         },
     }
@@ -1511,7 +2026,7 @@ def main() -> int:
     session = requests.Session()
     session.headers.update(HTTP_HEADERS)
 
-    ios_data, ios_new_candidates = fetch_apple_app_store(
+    ios_data, ios_new_candidates, ios_top100_ids = fetch_apple_app_store(
         session, prev_indexes, snapshot_date, errors
     )
     gp_data, gp_new_candidates = fetch_google_play(prev_indexes, snapshot_date, errors)
@@ -1528,12 +2043,20 @@ def main() -> int:
         watchlist_data,
         prev_indexes,
     )
+    new_and_struggling = build_new_and_struggling(
+        session,
+        snapshot_date,
+        ios_top100_ids,
+        new_and_rising,
+        watchlist_data,
+        errors,
+    )
 
     elapsed = round(time.time() - start_ts, 2)
     payload: dict[str, Any] = {
         "meta": {
             "project": "PuzzleRadar",
-            "schemaVersion": "1.1.0",
+            "schemaVersion": "1.2.0",
             "snapshotDate": today_str,
             "generatedAt": generated_at,
             "previousSnapshotDate": prev_date,
@@ -1543,6 +2066,7 @@ def main() -> int:
             "iosRssScanLimit": IOS_RSS_SCAN_LIMIT,
             "iosChartStoreLimit": IOS_CHART_STORE_LIMIT,
             "newAndRisingMaxAgeDays": NEW_AND_RISING_MAX_AGE_DAYS,
+            "newAndStrugglingAgeRangeDays": [STRUGGLING_MIN_AGE_DAYS, STRUGGLING_MAX_AGE_DAYS],
             "durationSeconds": elapsed,
             "errorCount": len(errors),
             "errors": errors,
@@ -1553,6 +2077,7 @@ def main() -> int:
         },
         "watchlist": watchlist_data,
         "newAndRising": new_and_rising,
+        "newAndStruggling": new_and_struggling,
     }
     payload["meta"]["stats"] = build_stats(payload)
 
